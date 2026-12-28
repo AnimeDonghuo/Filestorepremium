@@ -25,7 +25,7 @@ async def settings_cmd(_, message: Message):
         "<b>Bot Settings Panel</b>\n\n"
         f"• Auto-Delete: <b>{format_duration(s.get('auto_delete', 0)) if s.get('auto_delete') else 'OFF'}</b>\n"
         f"• Shortener URL: <code>{s.get('shortener_url') or 'Not set'}</code>\n"
-        f"• Ads URL: <code>{s.get('ads_url') or 'Not set'}</code>\n"
+        f"• Ads URL: <code>{s.get('ads_url') or 'Not set'}</code> ({s.get('ads_count', 2)} ads × {s.get('ads_seconds', 8)}s)\n"
         f"• Free Window: <b>{s.get('free_after_hours', 3)}h → {s.get('relock_after_days', 20)}d</b>\n\n"
         "Tap any button below to toggle:"
     )
@@ -69,11 +69,27 @@ async def shortner_cmd(_, message: Message):
 @Client.on_message(filters.command("setads") & filters.private & admin_filter)
 async def setads_cmd(_, message: Message):
     if len(message.command) < 2:
-        await message.reply_text("Usage: <code>/setads https://your-monetag-smartlink</code>")
+        s = await db.get_settings()
+        await message.reply_text(
+            "Usage: <code>/setads https://your-monetag-smartlink [ads_count] [seconds]</code>\n"
+            "Example: <code>/setads https://uplcm.com/4/abc123 2 8</code>\n\n"
+            "Paste your Monetag <b>Direct Link / SmartLink</b> URL (just the URL — "
+            "Monetag needs no API key, the ID is inside the link). "
+            f"Current: <code>{s.get('ads_url') or 'Not set'}</code> "
+            f"({s.get('ads_count', 2)} ads × {s.get('ads_seconds', 8)}s)"
+        )
         return
     url = message.command[1].strip()
-    await db.update_settings(ads_url=url, ads_enabled=True)
-    await message.reply_text(f"Watch Ads URL saved and enabled:\n<code>{url}</code>")
+    count = int(message.command[2]) if len(message.command) > 2 and message.command[2].isdigit() else None
+    seconds = int(message.command[3]) if len(message.command) > 3 and message.command[3].isdigit() else None
+    update = {"ads_url": url, "ads_enabled": True}
+    if count is not None:
+        update["ads_count"] = count
+    if seconds is not None:
+        update["ads_seconds"] = seconds
+    await db.update_settings(**update)
+    extra = f" ({update.get('ads_count', 'current')} ads × {update.get('ads_seconds', 'current')}s)" if (count or seconds) else ""
+    await message.reply_text(f"Watch Ads URL saved and enabled{extra}:\n<code>{url}</code>")
 
 
 @Client.on_message(filters.command("dlt_time") & filters.private & admin_filter)

@@ -108,40 +108,61 @@ def create_web_app(bot_username_getter) -> web.Application:
 
         settings = await db.get_settings()
         ad_url = settings.get("ads_url", "").strip()
+        total_ads = int(settings.get("ads_count", 2) or 2)
+        wait_secs = int(settings.get("ads_seconds", 8) or 8)
         if not settings.get("ads_enabled") or not ad_url:
             return _html_page("Disabled", "<h1>Ad verification is currently disabled.</h1>")
 
         step = sess.get("ad_step", 0)
-        if step >= 2 or sess.get("verified"):
+        if step >= total_ads or sess.get("verified"):
             username = bot_username_getter()
             tg_url = f"https://t.me/{username}?start=v_{token}"
             return _html_page(
                 "Unlocked",
-                "<h1>All 2 Ads Completed!</h1>"
+                f"<h1>All {total_ads} Ads Completed!</h1>"
                 "<p>Tap below to unlock your file in Telegram.</p>"
                 f"<a class='btn btn-ok' href='{tg_url}'>Get File</a>",
             )
 
         next_step = step + 1
-        return _html_page(
-            f"Watch Ad {next_step}/2",
-            f"<div class='badge'>Ad {next_step} of 2</div>"
-            f"<h1>Watch Ad #{next_step}</h1>"
-            "<p>Tap the button below to open the sponsor ad, wait a few seconds, then continue.</p>"
-            f"<a class='btn' href='{ad_url}' target='_blank' rel='noopener' "
-            "onclick=\"setTimeout(()=>{document.getElementById('nextBtn').style.display='inline-block'},4000)\">Open Ad</a>"
+        last = next_step >= total_ads
+        body = (
+            f"<div class='badge'>Ad {next_step} of {total_ads}</div>"
+            f"<h1>Watch Sponsor Ad #{next_step}</h1>"
+            "<p>Tap <b>Open Ad</b>. The sponsor page opens automatically — keep it open for a few seconds, "
+            "then the continue button appears.</p>"
+            f"<button class='btn' type='button' onclick=\"openAd()\">Open Ad</button>"
+            f"<div id='timer' style='margin-top:14px;color:#93c5fd'></div>"
             f"<form method='post' action='/cb/ads/{token}' style='margin-top:12px'>"
-            "<button id='nextBtn' class='btn btn-ok' type='submit' style='display:none'>"
-            f"{'Continue to Ad 2/2' if next_step == 1 else 'Finish & Get File'}</button></form>",
+            f"<button id='nextBtn' class='btn btn-ok' type='submit' style='display:none'>"
+            f"{'Finish & Get File' if last else 'Continue to Ad ' + str(next_step + 1)}</button></form>"
+            "<script>"
+            "function openAd(){"
+            "  var w=window.open('" + ad_url + "','adwin','width=420,height=640');"
+            "  var n=" + str(wait_secs) + ";"
+            "  var t=document.getElementById('timer');"
+            "  t.textContent='Wait '+n+'s…';"
+            "  var iv=setInterval(function(){"
+            "    n--; if(n>0){t.textContent='Wait '+n+'s…';}"
+            "    else{clearInterval(iv);t.textContent='Done — you may continue.';"
+            "      document.getElementById('nextBtn').style.display='inline-block';"
+            "      if(w){try{w.focus();}catch(e){}}"
+            "    }"
+            "  },1000);"
+            "}"
+            "</script>"
         )
+        return _html_page(f"Watch Ad {next_step}/{total_ads}", body)
 
     async def cb_ads(request: web.Request):
         token = request.match_info["token"]
         sess = await db.get_verify_session(token)
         if not sess or sess.get("mode") != "ads":
             return _html_page("Invalid Link", "<h1 class='err'>Invalid or expired session.</h1>")
-        new_step = min(2, sess.get("ad_step", 0) + 1)
-        verified = new_step >= 2
+        settings = await db.get_settings()
+        total_ads = int(settings.get("ads_count", 2) or 2)
+        new_step = min(total_ads, sess.get("ad_step", 0) + 1)
+        verified = new_step >= total_ads
         await db.update_verify_session(token, ad_step=new_step, verified=verified)
         raise web.HTTPFound(f"/go/ads/{token}")
 
