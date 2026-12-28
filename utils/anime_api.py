@@ -13,6 +13,7 @@ query ($search: String) {
     status
     averageScore
     genres
+    description(asHtml: false)
     coverImage { extraLarge large }
     relations {
       edges {
@@ -138,6 +139,7 @@ async def _fetch_jikan(name: str) -> Optional[dict]:
             "status": m.get("status") or "Unknown",
             "score": int(m["score"] * 10) if m.get("score") else None,
             "genres": [g["name"] for g in (m.get("genres") or [])],
+            "synopsis": (m.get("synopsis") or "").strip(),
             "cover": (((m.get("images") or {}).get("jpg") or {}).get("large_image_url")) or "",
             "seasons": [
                 {
@@ -151,7 +153,16 @@ async def _fetch_jikan(name: str) -> Optional[dict]:
         return None
 
 
-def format_auto_post(info: dict, fallback_title: str) -> str:
+def _clean_synopsis(text: str, limit: int = 240) -> str:
+    import re
+    clean = re.sub(r"<[^>]+>", "", text or "")
+    clean = re.sub(r"\s+", " ", clean).strip()
+    if len(clean) > limit:
+        clean = clean[:limit].rsplit(" ", 1)[0] + "..."
+    return clean
+
+
+def format_auto_post(info: dict, fallback_title: str, powered_by: str = "") -> str:
     title = info.get("title") or fallback_title
     status = info.get("status") or "Unknown"
     score = info.get("score")
@@ -163,9 +174,14 @@ def format_auto_post(info: dict, fallback_title: str) -> str:
     if score:
         lines.append(f"<b>⭐ Rating:</b> {score}/100")
     lines.append(f"<b>🎭 Genres:</b> {genres}")
+    synopsis = _clean_synopsis(info.get("synopsis", ""))
+    if synopsis:
+        lines.append(f"\n<b>📖 Synopsis:</b> <i>{synopsis}</i>")
     seasons = info.get("seasons") or []
     if seasons:
         lines.append("\n<b>📺 Seasons & Episodes:</b>")
         for idx, s in enumerate(seasons[:8], 1):
             lines.append(f"• S{idx}: {s['title']} — <b>{s['episodes']} eps</b>")
+    if powered_by:
+        lines.append(f"\n<b>⚡ Powered by:</b> {powered_by}")
     return "\n".join(lines)

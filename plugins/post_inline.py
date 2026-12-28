@@ -74,10 +74,13 @@ async def post_all_cb(client: Client, query: CallbackQuery):
     ok = fail = 0
     for ch in channels:
         try:
+            chat = await client.get_chat(ch["channel_id"])
+            powered = f"@{chat.username}" if getattr(chat, "username", None) else (ch.get("title") or chat.title or "")
+            ch_cap = f"{cap}\n\n<b>⚡ Powered by:</b> {powered}" if powered else cap
             if pic:
-                await client.send_photo(ch["channel_id"], pic, caption=cap, reply_markup=kb)
+                await client.send_photo(ch["channel_id"], pic, caption=ch_cap, reply_markup=kb)
             else:
-                await client.send_message(ch["channel_id"], cap, reply_markup=kb)
+                await client.send_message(ch["channel_id"], ch_cap, reply_markup=kb)
             ok += 1
         except Exception:
             fail += 1
