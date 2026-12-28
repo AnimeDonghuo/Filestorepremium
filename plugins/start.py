@@ -114,16 +114,19 @@ async def _send_verification_menu(client: Client, message: Message, post: dict, 
         return
 
     if state == "locked_new":
-        timer_line = f"\n<b>Free access in:</b> {format_duration(remaining)}"
+        timer_line = (
+            f"\n<b>You are on the Free Plan.</b>\n"
+            f"Wait <b>{format_duration(remaining)}</b> to get this file directly for free, "
+            "complete any option below to unlock now, or buy a <b>VIP Plan</b>."
+        )
     else:
-        timer_line = "\n<i>This older release requires verification for free users.</i>"
+        timer_line = (
+            "\n<b>You are on the Free Plan.</b>\n"
+            "<i>This older release requires verification for free users.</i>\n"
+            "Complete any option below or buy a <b>VIP Plan</b> for instant access."
+        )
 
-    text = (
-        f"<b>{post.get('title', 'File')}</b>\n"
-        f"{timer_line}\n\n"
-        "VIP users get instant direct access.\n"
-        "Free users can choose any option below:"
-    )
+    text = f"<b>{post.get('title', 'File')}</b>\n{timer_line}"
     await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
 
 
