@@ -87,7 +87,7 @@ async def send_ss_cb(_, query: CallbackQuery):
         return
     _WAITING_SS.add(uid)
     await query.message.reply_text(
-        "Please send your <b>payment screenshot</b> (UPI, Channel Stars, or Gift to Owner) now.\n"
+        "Please send your <b>payment screenshot</b> (UPI or Channel Stars) now.\n"
         "<i>Note: Verification is manual and may take some time.</i>"
     )
     await query.answer()

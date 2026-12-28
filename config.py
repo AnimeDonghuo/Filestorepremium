@@ -53,7 +53,7 @@ DEFAULT_PLAN_MSG = (
     "✅ Early access to newly uploaded episodes\n\n"
     "<b>💳 Payment Methods:</b>\n"
     "• <b>UPI</b> (Scan QR)\n"
-    "• <b>TG Stars</b> (Send Stars to channel or Gift to Owner)\n\n"
+    "• <b>TG Stars</b> (Send Stars to our channel or via bot Stars invoice)\n\n"
     "After paying, tap <b>Send Payment Screenshot</b>.\n"
     "<i>Note: Verification is manual and may take a little time.</i>"
 )
