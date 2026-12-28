@@ -2,7 +2,13 @@
 
 Everywhere a post is presented (the bot chat bubble after /genlink & /batch,
 the channel post, inline results, search-result posts) the SAME rules apply:
-one button per recorded quality, two per row, ascending, 🎬 prefix.
+
+- one 🎬 button per recorded quality (two per row, ascending) — clicking
+  delivers that quality only, in whatever chat the button is rendered in;
+- always a Download / Watch URL button linking straight to the bot's start
+  link, so one tap opens the bot and shows the post there;
+- the owner row (Post to All Channels / Share Inline) sits below, only in
+  the bot chat (extra_owner_row).
 """
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
@@ -26,9 +32,9 @@ def post_kb(code: str, qualities: list[str], link: str, extra_owner_row: bool = 
                 row = []
         if row:
             rows.append(row)
-    else:
-        # Nothing known about the qualities — fall back to one big watch/download link.
-        rows.append([InlineKeyboardButton("⬇️ Download / Watch", url=link)])
+    # The bot-link button — always present, so one tap opens the bot and
+    # shows the post there.
+    rows.append([InlineKeyboardButton("⬇️ Download / Watch", url=link)])
     if extra_owner_row:
         rows.append([
             InlineKeyboardButton("Post to All Channels", callback_data=f"post_all:{code}"),
