@@ -183,16 +183,34 @@ async def buy_star_cb(client: Client, query: CallbackQuery):
     secs = int(query.matches[0].group(1))
     stars = int(query.matches[0].group(2))
     dur_label = format_duration(secs)
+    settings = await db.get_settings()
+    # Resolve the plan picture (stored as a Telegram file_id) to a public URL
+    # so the Stars invoice looks exactly like the plan post.
+    photo_url = None
+    pic = settings.get("plan_pic") or ""
+    if pic:
+        try:
+            f = await client.get_file(pic)
+            photo_url = f"https://api.telegram.org/file/bot{config.TG_BOT_TOKEN}/{f.file_path}"
+        except Exception:
+            photo_url = None
+    desc = (
+        f"Instant VIP Premium — {dur_label}. No ads, no shortlink verification, "
+        "direct file downloads, and early access to new uploads."
+    )
     try:
-        await client.send_invoice(
+        inv = dict(
             chat_id=query.from_user.id,
             title=f"VIP Premium — {dur_label}",
-            description=f"Instant VIP access for {dur_label}. No ads, no shortlinks, direct file downloads.",
+            description=desc,
             payload=f"vip:{query.from_user.id}:{secs}",
             currency="XTR",
             prices=[LabeledPrice(label=f"VIP {dur_label}", amount=stars)],
             provider_token="",
         )
+        if photo_url:
+            inv["photo_url"] = photo_url
+        await client.send_invoice(**inv)
         await query.answer()
     except Exception as e:
         await query.answer(f"Could not create Stars invoice: {e}", show_alert=True)
@@ -220,13 +238,21 @@ async def successful_star_payment(client: Client, message: Message):
     dur_str = format_duration(seconds)
     exp_str = _fmt_exp(new_exp)
 
-    await message.reply_text(
+    pic = (await db.get_settings()).get("plan_pic") or ""
+    text = (
         f"<b>Congratulations! Your VIP Premium is Active!</b>\n\n"
         f"<b>Paid:</b> {sp.total_amount} Stars\n"
         f"<b>Plan Duration:</b> {dur_str}\n"
         f"<b>Expires On:</b> {exp_str}\n\n"
         "Enjoy instant, ad-free file access!"
     )
+    try:
+        if pic:
+            await message.reply_photo(pic, caption=text)
+        else:
+            await message.reply_text(text)
+    except Exception:
+        await message.reply_text(text)
     try:
         await client.send_message(
             config.LOG_CHANNEL_ID,
