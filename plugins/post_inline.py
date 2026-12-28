@@ -7,11 +7,10 @@ from pyrogram.types import (
     InlineQueryResultCachedPhoto,
     InlineQueryResultPhoto,
     InputTextMessageContent,
-    InlineKeyboardMarkup,
-    InlineKeyboardButton,
 )
 from database import db
 from utils.filters import owner_filter
+from utils.post_kb import post_kb
 from utils.guard import db_guard
 import config
 
@@ -90,6 +89,40 @@ async def list_post_chnl_cmd(_, message: Message):
     await message.reply_text("\n".join(lines))
 
 
+@Client.on_message(filters.command("delpost") & filters.private & owner_filter)
+@db_guard
+async def delpost_cmd(client: Client, message: Message):
+    """/delpost <code|title> — remove ONE post so it no longer appears in inline / search."""
+    args = message.command[1:] if len(message.command) > 1 else []
+    if not args:
+        await message.reply_text(
+            "Usage: <code>/delpost &lt;code|title fragment&gt;</code>\n"
+            "Removes a post so it disappears from inline results, /search, and the Mini App."
+        )
+        return
+    query = " ".join(args).strip()
+    post = await db.get_post(query)
+    if not post:
+        posts = await db.search_posts(query, limit=10)
+        if len(posts) == 1:
+            post = posts[0]
+        elif len(posts) > 1:
+            lines = [f"• <b>{p.get('title', 'Release')}</b> — <code>{p['code']}</code>" for p in posts]
+            await message.reply_text(
+                "<b>Multiple posts match</b> — be more specific:\n" + "\n".join(lines)
+            )
+            return
+    if not post:
+        await message.reply_text(f"No post found matching <code>{query}</code>.")
+        return
+    await db.delete_post(post["code"])
+    await db.delete_verify_sessions_for_post(post["code"])
+    await message.reply_text(
+        f"🗑️ Deleted post <b>{post.get('title', 'Release')}</b> (<code>{post['code']}</code>).\n"
+        "It no longer appears in inline, /search, or the Mini App."
+    )
+
+
 @Client.on_callback_query(filters.regex(r"^post_all:(.+)$"))
 @db_guard
 async def post_all_cb(client: Client, query: CallbackQuery):
@@ -107,7 +140,7 @@ async def post_all_cb(client: Client, query: CallbackQuery):
         return
 
     link = f"https://t.me/{client.me.username}?start={code}"
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton("Download / Watch", url=link)]])
+    kb = post_kb(code, post.get("qualities") or [], link)
     cap = post.get("post_caption") or f"<b>{post.get('title', 'Release')}</b>"
     pic = post.get("post_photo") or ""
 
@@ -146,7 +179,7 @@ async def inline_post_query(client: Client, query: InlineQuery):
         title = p.get("title", "Release")
         cap = _inline_caption(p.get("post_caption") or f"<b>{title}</b>")
         link = f"https://t.me/{client.me.username}?start={code}"
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("Download / Watch", url=link)]])
+        kb = post_kb(code, p.get("qualities") or [], link)
         pic = p.get("post_photo") or ""
 
         if pic and pic.startswith("http"):

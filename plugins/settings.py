@@ -1,7 +1,7 @@
 from pyrogram import Client, filters
 from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from database import db
-from utils.filters import owner_filter
+from utils.filters import admin_filter, owner_filter
 import config
 from utils.helpers import parse_duration, format_duration, md_urls, notify_log_channel
 from utils.guard import db_guard
@@ -20,7 +20,7 @@ def _settings_kb(s: dict) -> InlineKeyboardMarkup:
     ])
 
 
-@Client.on_message(filters.command("settings") & filters.private & owner_filter)
+@Client.on_message(filters.command("settings") & filters.private & admin_filter)
 @db_guard
 async def settings_cmd(client: Client, message: Message):
     s = await db.get_settings()
@@ -38,8 +38,9 @@ async def settings_cmd(client: Client, message: Message):
 @Client.on_callback_query(filters.regex(r"^tog:([a-z_]+)$"))
 @db_guard
 async def toggle_setting_cb(client: Client, query: CallbackQuery):
-    if query.from_user.id != config.OWNER_ID:
-        await query.answer("Only the owner can change settings.", show_alert=True)
+    uid_q = query.from_user.id
+    if uid_q != config.OWNER_ID and not await db.is_admin(uid_q):
+        await query.answer("Only admins can change settings.", show_alert=True)
         return
     key = query.matches[0].group(1)
     s = await db.get_settings()
@@ -51,7 +52,7 @@ async def toggle_setting_cb(client: Client, query: CallbackQuery):
     await notify_log_channel(client, f"⚙️ <b>Settings toggle</b> — <code>{key}</code> -> {'ON' if new_val else 'OFF'}")
 
 
-@Client.on_message(filters.command("shortner") & filters.private & owner_filter)
+@Client.on_message(filters.command("shortner") & filters.private & admin_filter)
 @db_guard
 async def shortner_cmd(client: Client, message: Message):
     if len(message.command) < 3:
@@ -73,7 +74,7 @@ async def shortner_cmd(client: Client, message: Message):
     await notify_log_channel(client, f"🔗 <b>/shortner</b> — shortener set to <code>{domain}</code>")
 
 
-@Client.on_message(filters.command("setads") & filters.private & owner_filter)
+@Client.on_message(filters.command("setads") & filters.private & admin_filter)
 @db_guard
 async def setads_cmd(client: Client, message: Message):
     if len(message.command) < 2:
@@ -101,7 +102,7 @@ async def setads_cmd(client: Client, message: Message):
     await notify_log_channel(client, f"📺 <b>/setads</b> — ads URL saved: <code>{url}</code>")
 
 
-@Client.on_message(filters.command("dlt_time") & filters.private & owner_filter)
+@Client.on_message(filters.command("dlt_time") & filters.private & admin_filter)
 @db_guard
 async def dlt_time_cmd(client: Client, message: Message):
     if len(message.command) < 2:
@@ -138,8 +139,37 @@ async def startpic_cmd(client: Client, message: Message):
         lines = []
         for i, p in enumerate(pics, 1):
             lines.append(f"{i}. <code>{p}</code>")
-        body = "<b>Rotating Start Pics</b>\n\n" + ("\n".join(lines) if lines else "None saved.")
+        body = "<b>Rotating Start Pics ({n})</b>\n\n".format(n=len(pics)) + ("\n".join(lines) if lines else "None saved.")
         await message.reply_text(body)
+        return
+    if arg == "del" and len(message.command) > 2 and message.command[2].lower() == "all":
+        # /startpic del all — same as clear
+        await db.update_settings(start_pics=[], start_pic="", start_pics_source="")
+        await message.reply_text("Cleared all start pictures.")
+        await notify_log_channel(client, "🗑️ <b>/startpic del all</b> — start pics cleared")
+        return
+    if arg == "del":
+        target = message.command[2] if len(message.command) > 2 else ""
+        if not target:
+            await message.reply_text("Usage: <code>/startpic del &lt;index&gt;</code> or <code>/startpic del &lt;url&gt;</code>\n(list them with <code>/startpic list</code>)")
+            return
+        removed = None
+        try:
+            idx = int(target) - 1
+            if 0 <= idx < len(pics):
+                removed = pics.pop(idx)
+        except ValueError:
+            for i, p in enumerate(list(pics)):
+                if p == target:
+                    pics.pop(i)
+                    removed = target
+                    break
+        if removed:
+            await db.update_settings(start_pics=pics, start_pic="")
+            await message.reply_text(f"Deleted start pic: <code>{removed}</code>\nTotal rotating pics: <b>{len(pics)}</b>")
+            await notify_log_channel(client, f"🗑️ <b>/startpic del</b> — removed <code>{removed}</code>")
+        else:
+            await message.reply_text(f"No start pic found matching <code>{target}</code>. Use <code>/startpic list</code> to see them.")
         return
 
     # 1. Reply to a photo with /startpic
@@ -178,12 +208,13 @@ async def startpic_cmd(client: Client, message: Message):
         "• <code>/startpic [https://i.ibb.co/x.jpg](https://i.ibb.co/x.jpg)</code> — markdown links also work\n"
         "• Pass <b>two or more URLs</b> to add them all at once\n"
         "• <code>/startpic list</code> — list saved pics\n"
-        "• <code>/startpic clear</code> — remove all\n\n"
+        "• <code>/startpic del &lt;index|url&gt;</code> — delete a specific pic\n"
+        "• <code>/startpic del all</code> — delete all\n\n"
         f"Currently saved: <b>{len(pics)}</b>"
     )
 
 
-@Client.on_message(filters.command("check_dlt_time") & filters.private & owner_filter)
+@Client.on_message(filters.command("check_dlt_time") & filters.private & admin_filter)
 @db_guard
 async def check_dlt_time_cmd(client: Client, message: Message):
     s = await db.get_settings()

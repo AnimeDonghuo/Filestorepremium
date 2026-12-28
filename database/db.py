@@ -36,6 +36,7 @@ class Database:
         self.verify = self.db["verify_sessions"]
         self.verify_count = self.db["verify_count"]
         self.mini_app_views = self.db["mini_app_views"]
+        self.strikes = self.db["strikes"]
         # Lightweight in-memory TTL cache (reduces MongoDB round-trips on free tier)
         self._settings_cache: Optional[dict[str, Any]] = None
         self._settings_cache_at: float = 0.0
@@ -203,6 +204,28 @@ class Database:
     async def get_banlist(self) -> list[dict]:
         return [b async for b in self.bans.find({})]
 
+    # ---------- STRIKES ----------
+    async def inc_strike(self, user_id: int, command: str = "") -> int:
+        """Increment a user's strike counter; returns the new count."""
+        await self.strikes.update_one(
+            {"user_id": user_id},
+            {
+                "$inc": {"count": 1},
+                "$set": {"last_cmd": command, "updated_at": int(time.time())},
+                "$setOnInsert": {"user_id": user_id},
+            },
+            upsert=True,
+        )
+        doc = await self.strikes.find_one({"user_id": user_id})
+        return int((doc or {}).get("count", 0))
+
+    async def get_strikes(self, user_id: int) -> int:
+        doc = await self.strikes.find_one({"user_id": user_id})
+        return int((doc or {}).get("count", 0))
+
+    async def reset_strikes(self, user_id: int):
+        await self.strikes.delete_one({"user_id": user_id})
+
     # ---------- FORCE SUB ----------
     async def add_fsub(self, channel_id: int, title: str = "", request_mode: bool = False):
         await self.fsub.update_one(
@@ -325,6 +348,14 @@ class Database:
     async def get_post(self, code: str) -> Optional[dict]:
         return await self.posts.find_one({"code": code})
 
+    async def delete_post(self, code: str) -> bool:
+        res = await self.posts.delete_one({"code": code})
+        return bool(res and res.deleted_count)
+
+    async def delete_verify_sessions_for_post(self, post_code: str) -> int:
+        res = await self.verify.delete_many({"post_code": post_code})
+        return res.deleted_count if res else 0
+
     async def inc_post_views(self, code: str):
         await self.posts.update_one({"code": code}, {"$inc": {"views": 1}})
 
@@ -332,11 +363,14 @@ class Database:
         q = query.strip()
         if not q:
             return []
+        import re as _re
+        safe = _re.escape(q)
+        safe_slug = _re.escape(q.lower().replace(" ", "_"))
         cursor = self.posts.find(
             {
                 "$or": [
-                    {"title": {"$regex": q, "$options": "i"}},
-                    {"title_slug": {"$regex": q.lower().replace(" ", "_"), "$options": "i"}},
+                    {"title": {"$regex": safe, "$options": "i"}},
+                    {"title_slug": {"$regex": safe_slug, "$options": "i"}},
                 ]
             }
         ).sort("uploaded_at", -1).limit(limit)
@@ -405,6 +439,10 @@ class Database:
 
     async def list_pics(self, limit: int = 50) -> list[dict]:
         return [p async for p in self.pics.find({}).sort("updated_at", -1).limit(limit)]
+
+    async def delete_all_pics(self) -> int:
+        res = await self.pics.delete_many({})
+        return res.deleted_count
 
     # ---------- PREMIUM / VIP ----------
     async def add_premium(self, user_id: int, duration_seconds: int) -> int:

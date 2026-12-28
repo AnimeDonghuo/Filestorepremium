@@ -136,6 +136,28 @@ async def show_plan_cb(_, query: CallbackQuery):
     rows.append([InlineKeyboardButton("Close", callback_data="close_msg")])
     kb = InlineKeyboardMarkup(rows)
 
+    # Back from the payment / selection panel: take the user back in place —
+    # edit the current message instead of sending another plan panel.
+    if query.message.reply_to_message:
+        try:
+            if query.message.photo:
+                # Replace the current media with the stored plan photo (if any)
+                # so the panel ends up showing the plan, not the payment QR.
+                if pic:
+                    try:
+                        from pyrogram.types import InputMediaPhoto
+                        await query.message.edit_media(InputMediaPhoto(pic, caption=msg), reply_markup=kb)
+                    except Exception:
+                        await query.message.edit_caption(msg, reply_markup=kb)
+                else:
+                    await query.message.edit_caption(msg, reply_markup=kb)
+            else:
+                await query.message.edit_text(msg, reply_markup=kb)
+            await query.answer()
+            return
+        except Exception:
+            pass  # fall through to the fresh-send path
+
     # Auto-generate the plan QR if none is stored (needs a UPI ID). Saved to
     # settings so the next plan post is instant.
     qr_buf = None
@@ -225,6 +247,49 @@ async def pay_upi_cb(client: Client, query: CallbackQuery):
         [InlineKeyboardButton("Send Payment Screenshot", callback_data="send_payment_ss")],
         [InlineKeyboardButton("⬅️ Back to Plans", callback_data="show_plan")],
     ])
+
+    # Payment panel — edit the message in place (no new message sent).
+    payment_text = (
+        f"<b>💳 UPI Payment — ₹{inr} ({format_duration(secs)})</b>\n\n"
+        f"<b>Plan:</b> {label}\n"
+        f"<b>Amount:</b> ₹{inr} (only this amount is shown)\n\n"
+        f"<b>UPI ID:</b> <code>{upi_id or 'Not set — contact admin'}</code>\n\n"
+        "1. Pay the amount using any UPI app, or scan the QR shown above.\n"
+        "2. Tap <b>Send Payment Screenshot</b> below.\n"
+        "<i>Note: Verification is manual and may take a little time.</i>"
+    )
+    try:
+        # Prefer regenerating the QR right here so the payment state stays in
+        # the same message (same QR shows the exact amount).
+        qr_img = None
+        if upi_id:
+            try:
+                qr_img = upi_qr_bytes(upi_id, amount=inr, name="VIP Premium", note=f"{label} VIP")
+            except Exception:
+                qr_img = None
+        if qr_img:
+            try:
+                from pyrogram.types import InputMediaPhoto
+                # BytesIO uploads need a filename for pyrogram's upload path.
+                try:
+                    qr_img.name = "qr.png"
+                except Exception:
+                    pass
+                await query.message.edit_media(InputMediaPhoto(qr_img, caption=payment_text), reply_markup=kb)
+                await query.answer()
+                return
+            except Exception:
+                pass
+        # Fallback: keep the existing media, edit caption/text in place.
+        if query.message.photo:
+            await query.message.edit_caption(payment_text, reply_markup=kb)
+        else:
+            await query.message.edit_text(payment_text, reply_markup=kb)
+        await query.answer()
+        return
+    except Exception:
+        pass  # fall through to the fresh-send path
+
     if upi_id:
         try:
             qr_buf = upi_qr_bytes(upi_id, amount=inr, name="VIP Premium", note=f"{label} VIP")
@@ -305,9 +370,23 @@ async def stars_menu_cb(_, query: CallbackQuery):
             )
         ])
     rows.append([InlineKeyboardButton("Close", callback_data="close_msg")])
-    await query.message.reply_text(
+    stars_text = (
         "<b>Pay with Telegram Stars</b>\n\n"
-        "Select a plan below for <b>instant automatic VIP activation</b>:",
+        "Select a plan below for <b>instant automatic VIP activation</b>:"
+    )
+    # Edit in place when this was sent as part of the plan flow (no duplicate).
+    if query.message.reply_to_message:
+        try:
+            if query.message.photo:
+                await query.message.edit_caption(stars_text, reply_markup=InlineKeyboardMarkup(rows))
+            else:
+                await query.message.edit_text(stars_text, reply_markup=InlineKeyboardMarkup(rows))
+            await query.answer()
+            return
+        except Exception:
+            pass
+    await query.message.reply_text(
+        stars_text,
         reply_markup=InlineKeyboardMarkup(rows),
     )
     await query.answer()

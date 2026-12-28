@@ -116,7 +116,7 @@ async def about_cb(_, query: CallbackQuery):
     text = settings.get("about_msg") or config.DEFAULT_ABOUT_MSG
     await query.message.edit_text(
         text,
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Close", callback_data="close_msg")]]),
+        reply_markup=_panel_kb(),
     )
 
 
@@ -132,7 +132,19 @@ async def close_cb(_, query: CallbackQuery):
 @db_guard
 async def help_cb(client: Client, query: CallbackQuery):
     user = query.from_user
-    await query.message.edit_text(await _help_text(user, query), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Close", callback_data="close_msg")]]))
+    await query.message.edit_text(await _help_text(user, query), reply_markup=_panel_kb())
+
+
+SUPPORT_URL = "https://t.me/Ayu_contact_bot"
+SUPPORT_LABEL = "🛟 Support · @Ayu_contact_bot"
+
+
+def _panel_kb() -> InlineKeyboardMarkup:
+    """Panel keyboard (Help / About): support button + close."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(SUPPORT_LABEL, url=SUPPORT_URL)],
+        [InlineKeyboardButton("Close", callback_data="close_msg")],
+    ])
 
 
 # ---------- HELP ----------
@@ -145,7 +157,8 @@ async def _help_text(user, query=None) -> str:
             "/genlink — generate link from a file reply\n"
             "/batch — batch link from message range\n"
             "/custom_batch — custom batch link\n"
-            "/setpic · getpic · delpic · listpics · addalias · aliases · delalias\n\n"
+            "/setpic · getpic · delpic · listpics · addalias · aliases · delalias\n"
+            "/delpost — delete a post so it won't appear in inline/search\n\n"
             "<b>Premium & Codes:</b>\n"
             "/setplan · /setupi · /addpremium · /delpremium · /premiumusers · /genpre\n\n"
             "<b>Channels & ForceSub:</b>\n"
@@ -173,7 +186,7 @@ async def _help_text(user, query=None) -> str:
 @Client.on_message(filters.command("help") & filters.private)
 @db_guard
 async def help_cmd(_, message: Message):
-    await message.reply_text(await _help_text(message.from_user, message), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Close", callback_data="close_msg")]]))
+    await message.reply_text(await _help_text(message.from_user, message), reply_markup=_panel_kb())
 
 
 # ---------- ABOUT ----------
@@ -185,7 +198,7 @@ async def about_cmd(_, message: Message):
     text = settings.get("about_msg") or config.DEFAULT_ABOUT_MSG
     if is_owner:
         text += "\n\n🔑 <b>Owner mode</b> — you have full access to admin commands."
-    await message.reply_text(text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Close", callback_data="close_msg")]]))
+    await message.reply_text(text, reply_markup=_panel_kb())
 
 
 # ---------- STATUS ----------

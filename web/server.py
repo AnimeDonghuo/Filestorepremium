@@ -138,40 +138,42 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
 <button class="btn-ad" id="adBtn" type="button">📺 Watch Ad</button>
 <script>
 (function(){
+  // ---------------- state ----------------
+  // Tracked PER SESSION (the ads token in the URL) — a real Mini App session is
+  // identified by its URL. On every activation we re-read the URL and re-init,
+  // so a stale page from an earlier session can never deliver the wrong post.
   var theGrid = document.getElementById('grid');
   var q = document.getElementById('q');
   var statusEl = document.getElementById('view-status');
   var adStatus = document.getElementById('adStatus');
   var gate = document.getElementById('adGate');
   var countEl = document.getElementById('adCount');
+  var searchBox = document.getElementById('searchBox');
+  var statsBox = document.getElementById('statsBox');
+  var doneOverlay = document.getElementById('adsDone');
+  var getFileBtn = document.getElementById('getFileBtn');
+  var floating = document.getElementById('adBtn');
+  var gateBtn = document.getElementById('gateWatchBtn');
 
+  var REQUIRED_ADS = 2;
+  var adCount = 0;
+  var adToken = null;        // current ads session token (from URL) — null in search mode
+  var autoRunTimer = null;   // active auto-run timer (ads mode)
+  var verifiedSession = false;
+
+  // ---------------- helpers ----------------
   function postJSON(path, payload){
     return fetch(path, {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify(payload || {})}).then(function(r){ return r.json().catch(function(){ return {}; }); })
       .catch(function(){ return {}; });
   }
-
-  // ---- page view (recorded server-side so views count) ----
-  postJSON('/api/app/view', {detail:'mini_app_open'}).then(function(){
-    statusEl.textContent = 'View recorded ✓';
-  });
-
-  // ---- ad state (2-ad minimum before downloads; resets per session) ----
-  var REQUIRED_ADS2 = 2;
-  var adCount = 0;
-  function updateGate(showOverlay){
-    var belowMin = adCount < REQUIRED_ADS2;
-    if (countEl) countEl.innerHTML = adCount + '<small> / ' + REQUIRED_ADS2 + ' ads</small>';
-    if (adStatus) adStatus.style.display = belowMin ? 'block' : 'none';
-    if (gate) { if (belowMin && showOverlay) { gate.classList.add('on'); } else { gate.classList.remove('on'); } }
+  function getJSON(path){
+    return fetch(path, {cache:'no-store'}).then(function(r){ return r.json().catch(function(){ return {}; }); })
+      .catch(function(){ return {}; });
   }
-  function recordAdView(){
-    adCount += 1;
-    postJSON('/api/app/conversion', {detail:'monetag_ad', sdk_shown: 1});
-    updateGate(false);
+  function getAdsToken(){
+    try { return new URLSearchParams(window.location.search).get('ads'); } catch(e) { return null; }
   }
-
-  // ---- search posts ----
   function esc(s){
     return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
       return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
@@ -188,6 +190,154 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     } catch(e) {}
     window.open(url, '_blank');
   }
+
+  function updateGate(showOverlay){
+    var belowMin = adCount < REQUIRED_ADS;
+    if (countEl) countEl.innerHTML = adCount + '<small> / ' + REQUIRED_ADS + ' ads</small>';
+    if (adStatus) adStatus.style.display = belowMin ? 'block' : 'none';
+    if (gate) { if (belowMin && showOverlay) { gate.classList.add('on'); } else { gate.classList.remove('on'); } }
+  }
+  function recordAdView(){
+    adCount += 1;
+    postJSON('/api/app/conversion', {detail:'monetag_ad', sdk_shown: 1});
+    updateGate(false);
+  }
+
+  // ---------------- Monetag SDK ----------------
+  function showSdkAd(){
+    try{
+      var fn = window.show_12589689;
+      if (typeof fn === 'function') { fn(); return true; }
+    }catch(e){}
+    try{
+      var fn2 = (window.Monetag && window.Monetag.show_12589689);
+      if (typeof fn2 === 'function') { fn2(); return true; }
+    }catch(e){}
+    return false;
+  }
+  function playAd(){
+    try { showSdkAd(); } catch(e) {}
+    recordAdView();
+    if (adCount >= REQUIRED_ADS) { if (gate) gate.classList.remove('on'); }
+  }
+  function watchAd(btn){
+    if (!btn) return;
+    btn.disabled = true;
+    var old = btn.textContent;
+    btn.textContent = 'Loading…';
+    playAd();
+    btn.textContent = 'Ad shown ✓';
+    setTimeout(function(){ btn.disabled = false; btn.textContent = old || '📺 Watch Ad'; }, 3500);
+  }
+
+  function resetAutoRun(){
+    if (autoRunTimer) { clearTimeout(autoRunTimer); autoRunTimer = null; }
+  }
+
+  function hideAdsDone(){
+    if (doneOverlay) doneOverlay.classList.remove('on');
+    if (getFileBtn) {
+      getFileBtn.style.display = 'none';
+      getFileBtn.removeAttribute('href');
+      getFileBtn.onclick = null;
+      getFileBtn.disabled = false;
+      getFileBtn.textContent = 'Get File';
+    }
+  }
+
+  function showAdsDone(token, botUsername){
+    // Ads logged in the page: verify server-side, then show the "Get File" button.
+    verifiedSession = true;
+    if (gate) gate.classList.remove('on');
+    postJSON('/api/app/verify-ads', {token: token, ads: REQUIRED_ADS}).then(function(res){
+      var ok = res && res.status === 'ok';
+      if (!ok) {
+        // Verification rejected — stay in ads mode with the manual button visible.
+        var adStatusEl = document.getElementById('adStatus');
+        if (adStatusEl) { adStatusEl.style.display = 'block'; adStatusEl.textContent = 'Ads not completed yet — tap 📺 Watch Ad to finish.'; }
+        if (floating) { floating.style.display = 'block'; }
+        return;
+      }
+      var done = document.getElementById('adsDone');
+      if (done) done.classList.add('on');
+      var getFile = document.getElementById('getFileBtn');
+      if (getFile) {
+        var tgUrl = botUsername ? ('https://t.me/' + botUsername + '?start=v_' + encodeURIComponent(token)) : '';
+        getFile.setAttribute('href', tgUrl || '#');
+        getFile.style.display = 'inline-block';
+        getFileBtn.onclick = function(e){
+          e.preventDefault();
+          // One-shot: disable right away so a stale click can't re-send another post.
+          var el = this;
+          el.disabled = true;
+          el.textContent = '✓ Opening your file…';
+          if (tgUrl) openUrl(tgUrl);
+        };
+      }
+      if (floating) floating.style.display = 'none';
+    });
+  }
+
+  function startAutoRun(token, botUsername){
+    resetAutoRun();
+    function step(){
+      if (adToken !== token) return;              // a different session took over
+      if (adCount >= REQUIRED_ADS) { showAdsDone(token, botUsername); return; }
+      playAd();
+      autoRunTimer = setTimeout(step, 4500);
+    }
+    autoRunTimer = setTimeout(step, 1200);
+  }
+
+  function setupAdsMode(){
+    var token = getAdsToken();
+    adToken = token;
+    verifiedSession = false;
+    adCount = 0;
+    resetAutoRun();
+    hideAdsDone();
+
+    var botUsername = document.body.getAttribute('data-bot-username') || '';
+    if (searchBox) searchBox.style.display = 'none';
+    if (statsBox) statsBox.style.display = 'none';
+    if (theGrid) theGrid.style.display = 'none';
+    if (statusEl) statusEl.style.display = 'none';
+    if (floating) floating.style.display = 'none';
+    if (gate) gate.classList.add('on');
+    updateGate(true);
+
+    // Check server state for THIS token — if already verified, skip the ads
+    // (no double-counting / no duplicate downloads on reopen).
+    getJSON('/api/app/session?token=' + encodeURIComponent(token)).then(function(res){
+      if (adToken !== token) return;
+      if (res && res.status === 'ok' && res.verified) {
+        showAdsDone(token, botUsername);
+        return;
+      }
+      startAutoRun(token, botUsername);
+    }).catch(function(){ startAutoRun(token, botUsername); });
+  }
+
+  function setupSearchMode(){
+    adToken = null;
+    verifiedSession = false;
+    adCount = 0;
+    resetAutoRun();
+    hideAdsDone();
+
+    if (searchBox) searchBox.style.display = '';
+    if (statsBox) statsBox.style.display = '';
+    if (theGrid) theGrid.style.display = '';
+    if (statusEl) statusEl.style.display = '';
+    if (floating) floating.style.display = '';
+    if (gate) gate.classList.remove('on');
+    if (adStatus) adStatus.style.display = 'none';
+
+    loadPosts(q.value.trim());
+    updateGate(false);
+  }
+
+  // ---------------- search (search mode only) ----------------
   function render(list){
     if(!list || !list.length){
       theGrid.innerHTML = '<div class="empty">No posts found. Try a different search.</div>';
@@ -207,7 +357,7 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
       el.addEventListener('click', function(e){
         e.preventDefault();
         var url = el.getAttribute('data-url');
-        if (adCount >= 2) {
+        if (adCount >= REQUIRED_ADS) {
           openUrl(url);
         } else {
           updateGate(true);
@@ -216,117 +366,55 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     });
   }
   function loadPosts(query){
-    var url = '/api/app/posts' + (query ? '?q=' + encodeURIComponent(query) : '');
-    fetch(url).then(function(r){ return r.json(); }).then(function(data){
+    var bust = '_=' + Date.now() + '_' + Math.floor(Math.random()*1000000);
+    var url = '/api/app/posts' + (query ? '?q=' + encodeURIComponent(query) + '&' + bust : '?' + bust);
+    getJSON(url).then(function(data){
+      if(adToken || !data) return;   // ads mode or fetch failed — skip re-render
       if(data && data.posts) render(data.posts);
       else render([]);
-    }).catch(function(){ render([]); });
+    }).catch(function(){ if(!adToken) render([]); });
+  }
+  function runSearch(){ loadPosts(q.value.trim()); }
+
+  var recordedView = false;
+  function recordView(){
+    if (recordedView) return;
+    recordedView = true;
+    postJSON('/api/app/view', {detail:'mini_app_open'}).then(function(){
+      if (!adToken) statusEl.textContent = 'View recorded ✓';
+    });
   }
 
-  fetch('/api/app/stats').then(function(r){ return r.json(); }).then(function(d){
-    if(d){
+  function refreshStats(){
+    getJSON('/api/app/stats').then(function(d){
+      if(!d) return;
       document.getElementById('s-views').textContent = d.views ?? '–';
       document.getElementById('s-conv').textContent = d.conversions ?? '–';
       document.getElementById('s-posts').textContent = d.posts ?? '–';
-    }
-  }).catch(function(){});
-
-  q.addEventListener('keydown', function(e){ if(e.key === 'Enter') runSearch(); });
-  document.getElementById('go').addEventListener('click', runSearch);
-  function runSearch(){ loadPosts(q.value.trim()); }
-  loadPosts('');
-
-  // ---- Monetag SDK activation (rewarded / in-app interstitial) ----
-  function showSdkAd(){
-    try{
-      var fn = window.show_12589689;
-      if (typeof fn === 'function') { fn(); return true; }
-    }catch(e){}
-    try{
-      var fn2 = (window.Monetag && window.Monetag.show_12589689);
-      if (typeof fn2 === 'function') { fn2(); return true; }
-    }catch(e){}
-    return false;
-  }
-  function playAd(){
-    try { showSdkAd(); } catch(e) {}
-    recordAdView();
-    if (adCount >= requiredAds()) { if (gate) gate.classList.remove('on'); }
-  }
-  function requiredAds(){ return REQUIRED_ADS2; }
-  function watchAd(btn){
-    if (!btn) return;
-    btn.disabled = true;
-    var old = btn.textContent;
-    btn.textContent = 'Loading…';
-    playAd();
-    btn.textContent = 'Ad shown ✓';
-    setTimeout(function(){ btn.disabled = false; btn.textContent = old || '📺 Watch Ad'; }, 3500);
+    });
   }
 
-  var floating = document.getElementById('adBtn');
+  // ---------------- dispatcher, runs on EVERY activation ----------------
+  function init(){
+    adToken = getAdsToken();
+    if (adToken) setupAdsMode();
+    else setupSearchMode();
+    recordView();
+    refreshStats();
+  }
+
+  window.addEventListener('load', init);
+  document.addEventListener('visibilitychange', function(){ if (!document.hidden) init(); });
+  window.addEventListener('pageshow', function(){ init(); });
+
+  // Wire buttons once (they persist across init())
   if (floating) floating.addEventListener('click', function(){ watchAd(this); });
-  var gateBtn = document.getElementById('gateWatchBtn');
   if (gateBtn) gateBtn.addEventListener('click', function(){ watchAd(this); });
+  if (q) q.addEventListener('keydown', function(e){ if(e.key === 'Enter') runSearch(); });
+  var goBtn = document.getElementById('go');
+  if (goBtn) goBtn.addEventListener('click', runSearch);
 
-  // ---- ads mode: bot's "Watch Ads" button opens the Mini App in ads mode ----
-  // The 2 ads auto-run; when both are done the file is verified server-side
-  // and a "Get File" button is shown.
-  var adToken = null;
-  try {
-    var params = new URLSearchParams(window.location.search);
-    adToken = params.get('ads');
-  } catch(e) {}
-  if (adToken) {
-    var botUsername = document.body.getAttribute('data-bot-username') || '';
-    var gridBox = document.getElementById('grid');
-    var searchBox = document.getElementById('searchBox');
-    var statsBox = document.getElementById('statsBox');
-    var statusText = document.getElementById('view-status');
-    if (searchBox) searchBox.style.display = 'none';
-    if (statsBox) statsBox.style.display = 'none';
-    if (gridBox) gridBox.style.display = 'none';
-    if (statusText) statusText.style.display = 'none';
-    if (floating) floating.style.display = 'none';
-    if (gate) gate.classList.add('on');
-
-    var verified = false;
-    function finishAds(){
-      if (verified) return;
-      verified = true;
-      postJSON('/api/app/verify-ads', {token: adToken, ads: adCount}).then(function(res){
-        var ok = res && res.status === 'ok';
-        if (gate) gate.classList.remove('on');
-        var done = document.getElementById('adsDone');
-        if (ok) {
-          var getFile = document.getElementById('getFileBtn');
-          if (getFile) {
-            var tgUrl = botUsername ? ('https://t.me/' + botUsername + '?start=v_' + encodeURIComponent(adToken)) : '';
-            getFile.setAttribute('href', tgUrl || '#');
-            getFile.style.display = 'inline-block';
-            getFile.addEventListener('click', function(e){
-              e.preventDefault();
-              if (tgUrl) openUrl(tgUrl);
-            });
-          }
-          if (done) done.classList.add('on');
-        } else {
-          // Stay in ads mode with the manual button visible.
-          var adStatusEl = document.getElementById('adStatus');
-          if (adStatusEl) { adStatusEl.style.display = 'block'; adStatusEl.textContent = 'Ads not completed yet — tap 📺 Watch Ad to finish.'; }
-          if (floating) { floating.style.display = 'block'; }
-        }
-      });
-    }
-    function autoRun(){
-      if (adCount >= REQUIRED_ADS2) { finishAds(); return; }
-      playAd();
-      setTimeout(autoRun, 4500);
-    }
-    setTimeout(autoRun, 1200);
-  }
-
-  updateGate(false);
+  init();
 })();
 </script>
 </body>
@@ -538,6 +626,10 @@ def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Applicati
             "quality": (body.get("quality") or "").strip(),
             "caption": (body.get("caption") or "").strip(),
             "type": (body.get("type") or "").strip(),
+            # Optional DB channel pin — the post is stored in (and linked from)
+            # this channel instead of the primary one. Accepts a t.me link or
+            # a -100… channel id.
+            "channel": (body.get("channel") or body.get("db") or "").strip(),
         }
         try:
             result = await create_and_link(client, job)
@@ -602,6 +694,18 @@ def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Applicati
             pass
         return web.json_response({"status": "ok"})
 
+    async def app_session(request: web.Request):
+        token = (request.query.get("token") or "").strip()
+        if not token:
+            return web.json_response({"status": "missing"})
+        try:
+            sess = await db.get_verify_session(token)
+        except Exception:
+            sess = None
+        if not sess:
+            return web.json_response({"status": "missing"})
+        return web.json_response({"status": "ok", "mode": sess.get("mode") or "", "verified": bool(sess.get("verified"))})
+
     async def app_verify_ads(request: web.Request):
         try:
             payload = await request.json()
@@ -637,6 +741,7 @@ def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Applicati
     app.router.add_get("/", health)
     app.router.add_get("/app", app_page)
     app.router.add_get("/api/app/posts", app_posts)
+    app.router.add_get("/api/app/session", app_session)
     app.router.add_post("/api/app/view", app_view)
     app.router.add_post("/api/app/conversion", app_conversion)
     app.router.add_post("/api/app/verify-ads", app_verify_ads)

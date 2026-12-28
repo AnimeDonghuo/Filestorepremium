@@ -12,7 +12,7 @@ import aiohttp
 import config
 from database import db
 from utils.helpers import (
-    extract_title_name, extract_season_episode, extract_quality, slugify,
+    extract_title_name, extract_season_episode, extract_quality, slugify, parse_channel_id,
 )
 from utils.anime_api import fetch_anime_info, format_auto_post, format_minimal_post
 
@@ -57,7 +57,22 @@ async def create_and_link(client, job: dict) -> dict:
     force_type = (job.get("type") or "").strip().lower()  # video|photo|document|pdf
 
     username = getattr(client.me, "username", None) or "bot"
-    db_ch = await db.get_primary_db_channel()
+
+    # Optional channel pin — the post must live in the DB channel the caller
+    # asked for. A t.me link (or a raw -100… id) is resolved offline; an
+    # unresolvable or unknown channel is rejected explicitly instead of
+    # silently falling back to the primary one.
+    channel = (job.get("channel") or job.get("db") or "").strip()
+    if channel:
+        known = await db.get_db_channels()
+        known_ids = {c["channel_id"] for c in known}
+        resolved = parse_channel_id(channel)
+        if resolved and resolved in known_ids:
+            db_ch = resolved
+        else:
+            return {"status": "error", "error": f"unknown DB channel: {channel}"}
+    else:
+        db_ch = await db.get_primary_db_channel()
     if not db_ch:
         return {"status": "error", "error": "no primary DB channel configured"}
 

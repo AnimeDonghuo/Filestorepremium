@@ -60,9 +60,16 @@ async def getpic_cmd(_, message: Message):
 @db_guard
 async def delpic_cmd(_, message: Message):
     if len(message.command) < 2:
-        await message.reply_text("Usage: <code>/delpic Donghua Name</code>")
+        await message.reply_text(
+            "Usage: <code>/delpic Donghua Name</code> — delete one pic\n"
+            "Or: <code>/delpic all</code> — delete ALL saved pics"
+        )
         return
     name = message.text.split(None, 1)[1].strip()
+    if name.lower() == "all":
+        deleted = await db.delete_all_pics()
+        await message.reply_text(f"Deleted <b>{deleted}</b> saved pic(s) — all removed.")
+        return
     ok = await db.del_pic(slugify(name))
     await message.reply_text(
         f"Deleted pic for <b>{name}</b>." if ok else f"No saved pic found for <b>{name}</b>."

@@ -202,25 +202,31 @@ def format_minimal_post(
     quality: str = "",
     powered_by: str = "",
     audio: str = "Chinese | Eng Sub",
+    ep_total: str = "",
 ) -> str:
     """Same layout as format_auto_post — used when the API returns no info.
 
     Shows the usual info block (Title, Audio, Season, Quality, Episode,
     Genres, Powered By) with whatever metadata the filename/caller provides.
+    Both season-based ep and the total from S1 are written in the Episode
+    line, e.g. "Episode ≂ 30 (206)".
     """
-    sep = "────────────────────"
+    sep = "━" * 20
+    ep_str = episode or ""
+    if ep_total and ep_str and ep_total != ep_str:
+        ep_str = f"{ep_str} ({ep_total})"
     lines = [
-        f"<b>{title}</b>",
+        f"🎬 <b>{title}</b>",
         sep,
-        f"▸ <b>Audio</b> ≂ {audio}",
+        f"🍿 <b>Audio</b> ≂ {audio}",
     ]
     if season:
-        lines.append(f"▸ <b>Season</b> ≂ {season}")
+        lines.append(f"📺 <b>Season</b> ≂ {season}")
     if quality:
-        lines.append(f"▸ <b>Quality</b> ≂ {quality}")
-    if episode:
-        lines.append(f"▸ <b>Episode</b> ≂ {episode}")
-    lines.append(f"▸ <b>Genres</b> ≂ #Donghua")
+        lines.append(f"🎞️ <b>Quality</b> ≂ {quality}")
+    if ep_str:
+        lines.append(f"📆 <b>Episode</b> ≂ {ep_str}")
+    lines.append(f"🏷️ <b>Genres</b> ≂ #Donghua")
     lines.append(sep)
     if powered_by:
         lines.append(f"🔗 <b>Powered By</b> {powered_by}")
@@ -235,8 +241,13 @@ def format_auto_post(
     episode: str = "",
     quality: str = "",
     audio: str = "Chinese | Eng Sub",
+    ep_total: str = "",
 ) -> str:
     """Build the poster info block (title, season, quality, episode, synopsis).
+
+    ``ep_total`` is the total episode number counted from S1 (e.g. '206') —
+    when the file carries both numbers (e.g. "S5 Ep 30 (206)") they are both
+    written in the Episode line.
 
     Season/episode resolution:
       - Season from the filename (e.g. 'S3') wins when present.
@@ -253,33 +264,37 @@ def format_auto_post(
     file_season = season or ""                       # 'S3' / ''
     season_shown = file_season or latest_label       # what we display
     ep_str = episode or ""
+    # Both numbers — the season-based ep and the total from S1 — are written
+    # in the Episode line: "Episode ≂ 30 (206)".
+    if ep_total and ep_str and ep_total != ep_str:
+        ep_str = f"{ep_str} ({ep_total})"
 
     genres_list = info.get("genres") or ["Donghua"]
     genres_tags = " ".join(f"#{g.replace(' ', '')}" for g in genres_list[:5])
     if "#Donghua" not in genres_tags:
         genres_tags += " #Donghua"
-    sep = "────────────────────"
+    sep = "━" * 20
 
     lines = [
-        f"<b>{title}</b>",
+        f"🎬 <b>{title}</b>",
         sep,
-        f"▸ <b>Audio</b> ≂ {audio}",
+        f"🍿 <b>Audio</b> ≂ {audio}",
     ]
     if season_shown:
-        lines.append(f"▸ <b>Season</b> ≂ {season_shown}")
-    lines.append(f"▸ <b>Rating</b> ≂ {rating_str}")
+        lines.append(f"📺 <b>Season</b> ≂ {season_shown}")
+    lines.append(f"⭐️ <b>Rating</b> ≂ {rating_str}")
     if quality:
-        lines.append(f"▸ <b>Quality</b> ≂ {quality}")
+        lines.append(f"🎞️ <b>Quality</b> ≂ {quality}")
     if ep_str:
-        lines.append(f"▸ <b>Episode</b> ≂ {ep_str}")
+        lines.append(f"📆 <b>Episode</b> ≂ {ep_str}")
     elif season_shown and file_season:
-        lines.append(f"▸ <b>Episode</b> ≂ {file_season} Complete")
+        lines.append(f"📆 <b>Episode</b> ≂ {file_season} Complete")
     elif not season_shown:
         # No season at all: the episode count is the best we have.
-        lines.append(f"▸ <b>Episodes</b> ≂ {info.get('episodes') or '?'}")
+        lines.append(f"📆 <b>Episodes</b> ≂ {info.get('episodes') or '?'}")
     # else: multi-season anime with no file metadata — the Season line above
     # is the source of truth; never show a misleading bare episode count.
-    lines.append(f"▸ <b>Genres</b> ≂ {genres_tags}")
+    lines.append(f"🏷️ <b>Genres</b> ≂ {genres_tags}")
     lines.append(sep)
     synopsis = _clean_synopsis(info.get("synopsis", ""), limit=380)
     if synopsis:

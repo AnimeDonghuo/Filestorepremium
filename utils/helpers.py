@@ -8,6 +8,52 @@ import aiohttp
 import config
 
 
+def parse_db_link(text: str):
+    """Parse a message arg (link or bare number) into (channel_id | None, msg_id | None).
+
+    channel_id is returned in Telegram's internal form (-100xxxxxxxxxxxx) only for
+    private-channel links (t.me/c/<id>/<msg>). Public-username links can't be
+    resolved offline — they return None for channel_id.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None, None
+    # t.me/c/<id>/<msg> — private channel link (raw or inside a markdown link)
+    m = re.search(r"t\.me/c/(\d{3,16})/(\d+)", raw)
+    if m:
+        return int(f"-100{m.group(1)}"), int(m.group(2))
+    # t.me/<username>/<msg>
+    m = re.search(r"t\.me/(?:[A-Za-z0-9_]{4,64})/(\d+)", raw)
+    if m:
+        return None, int(m.group(1))
+    # t.me/c/<id> — bare channel id in c/ form
+    m = re.search(r"t\.me/c/(\d{3,16})(?:/|$)", raw)
+    if m:
+        return int(f"-100{m.group(1)}"), None
+    # A bare channel id (-1001234567890 or 1001234567890)
+    if re.fullmatch(r"-?100\d{9,13}", raw):
+        return int(raw), None
+    # A bare number — message id
+    if raw.isdigit():
+        return None, int(raw)
+    return None, None
+
+
+def parse_channel_id(text: str):
+    """Parse a channel reference (link or id) into an internal channel id or None."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    m = re.search(r"t\.me/c/(\d{3,16})", raw)
+    if m:
+        return int(f"-100{m.group(1)}")
+    if re.fullmatch(r"-?100\d{9,13}", raw):
+        return int(raw)
+    if re.fullmatch(r"\d{10,16}", raw):
+        return int(f"-100{raw}")
+    return None
+
+
 def slugify(text: str) -> str:
     text = text.lower().strip()
     text = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "_", text)
@@ -39,9 +85,32 @@ def extract_season_episode(raw: str) -> tuple[str, str]:
         me = re.search(r"\b(?:ep(?:isode)?\s*|e)(\d{1,4})\b", s, re.I)
         if me:
             ep = str(int(me.group(1)))
-        elif season:
+        if not ep:
+            # Bare "30(206)" shape — the season-based ep and the total from
+            # S1 are both written in the Episode line; capture the season-ep
+            # here (the total is extracted by extract_ep_total).
+            m_bare = re.search(r"\b(\d{1,3})\s*\(\s*\d{1,4}\s*\)", s)
+            if m_bare:
+                ep = str(int(m_bare.group(1)))
+        if not ep and season:
             ep = f"{season} Complete"
     return season, ep
+
+
+def extract_ep_total(raw: str) -> str:
+    """Total episode number (from S1) in a parenthesised group, e.g. 'S5 Ep 30 (206)' -> '206'."""
+    s = (raw or "").strip()
+    # Explicit episode marker + parens: 'Ep 30 (206)', 'E30 (206)', 'S5E30 (206)'
+    # The (?<![a-zA-Z]) lookbehind keeps the 'e' in title words ("Movie (206)") from matching.
+    m = re.search(r"(?<![a-zA-Z])(?:ep(?:isode)?|e)\s*\d{1,4}\s*\(\s*(\d{1,4})\s*\)", s, re.I)
+    if m:
+        return m.group(1)
+    # Bare "30(206)" shape — first number is the season-ep, parens are the total.
+    # Cap the first group at 3 digits so a 4-digit year ("2024 (206)") can't match.
+    m = re.search(r"\b(\d{1,3})\s*\(\s*(\d{1,4})\s*\)", s)
+    if m:
+        return m.group(2)
+    return ""
 
 
 def extract_quality(raw: str) -> str:
@@ -50,11 +119,11 @@ def extract_quality(raw: str) -> str:
     Accepts '360p', '480p', '720p', '1080p', '2160p' / '4k' / 'uhd', with an
     optional '-eng' / '-dual' / '-hindi' / '-sub' suffix.
     """
-    m = re.search(r"(?:^|[\s._\-\[\(])(2160p|4k|uhd|1080p|720p|480p|360p)(?:\s*[-_]\s*(eng|dual|hindi|sub))?(?:\b|$)", raw or "", re.I)
+    m = re.search(r"(?:^|[\s._\-\[\(])(2160p|1440p|2k|qhd|4k|uhd|1080p|720p|480p|360p)(?:\s*[-_]\s*(eng|dual|hindi|sub))?(?:\b|$)", raw or "", re.I)
     if not m:
         return ""
     token = m.group(1).lower()
-    token = {"4k": "2160p", "uhd": "2160p"}.get(token, token)
+    token = {"4k": "2160p", "uhd": "2160p", "2k": "1440p", "qhd": "1440p"}.get(token, token)
     suffix = (m.group(2) or "").lower()
     return f"{token}-{suffix}" if suffix else token
 
@@ -62,12 +131,14 @@ def extract_quality(raw: str) -> str:
 def quality_sort_key(q: str) -> int:
     """Numerical sort key so qualities auto-sort ascending (360p < 480p < 720p < 1080p < 2160p)."""
     q = (q or "").strip().lower()
-    m = re.match(r"(2160p|4k|uhd|1080p|720p|480p|360p)", q)
+    m = re.match(r"(2160p|1440p|2k|qhd|4k|uhd|1080p|720p|480p|360p)", q)
     if not m:
         return 9999
     token = m.group(1)
     if token in ("4k", "uhd"):
         return 2160
+    if token in ("2k", "qhd"):
+        return 1440
     m2 = re.match(r"(\d+)p", token)
     return int(m2.group(1)) if m2 else 9999
 
@@ -80,6 +151,8 @@ def quality_from_height(height: int | None) -> str:
         return ""
     if h >= 2000:
         return "2160p"
+    if h >= 1300:
+        return "1440p"
     if h >= 1000:
         return "1080p"
     if h >= 700:

@@ -1,7 +1,7 @@
 from pyrogram import Client, filters
 from pyrogram.types import Message, ChatJoinRequest
 from database import db
-from utils.filters import owner_filter
+from utils.filters import admin_filter
 from utils.guard import db_guard
 
 
@@ -13,7 +13,7 @@ def _fmt_time(ts: int) -> str:
         return "unknown"
 
 
-@Client.on_message(filters.command("addchnl") & filters.private & owner_filter)
+@Client.on_message(filters.command("addchnl") & filters.private & admin_filter)
 @db_guard
 async def addchnl_cmd(client: Client, message: Message):
     if len(message.command) < 2:
@@ -30,7 +30,7 @@ async def addchnl_cmd(client: Client, message: Message):
     await message.reply_text(f"Added ForceSub channel: <b>{title}</b> (<code>{cid}</code>)")
 
 
-@Client.on_message(filters.command("delchnl") & filters.private & owner_filter)
+@Client.on_message(filters.command("delchnl") & filters.private & admin_filter)
 @db_guard
 async def delchnl_cmd(_, message: Message):
     if len(message.command) < 2:
@@ -41,7 +41,7 @@ async def delchnl_cmd(_, message: Message):
     await message.reply_text(f"Removed ForceSub channel <code>{cid}</code>.")
 
 
-@Client.on_message(filters.command("listchnl") & filters.private & owner_filter)
+@Client.on_message(filters.command("listchnl") & filters.private & admin_filter)
 @db_guard
 async def listchnl_cmd(_, message: Message):
     fsubs = await db.get_fsubs()
@@ -55,7 +55,7 @@ async def listchnl_cmd(_, message: Message):
     await message.reply_text("\n".join(lines))
 
 
-@Client.on_message(filters.command("fsub_mode") & filters.private & owner_filter)
+@Client.on_message(filters.command("fsub_mode") & filters.private & admin_filter)
 @db_guard
 async def fsub_mode_cmd(_, message: Message):
     # /fsub_mode (no args) -> show current mode of every ForceSub channel
@@ -115,7 +115,7 @@ async def fsub_mode_cmd(_, message: Message):
     await message.reply_text(f"ForceSub for <code>{cid}</code> is now: <b>{title}</b>")
 
 
-@Client.on_message(filters.command("joinreq") & filters.private & owner_filter)
+@Client.on_message(filters.command("joinreq") & filters.private & admin_filter)
 @db_guard
 async def joinreq_cmd(client: Client, message: Message):
     # /joinreq [channel_id] — list stored ForceSub join requests (Request Mode)
@@ -148,7 +148,7 @@ async def joinreq_cmd(client: Client, message: Message):
     await message.reply_text("\n".join(lines))
 
 
-@Client.on_message(filters.command("approve_joinreq") & filters.private & owner_filter)
+@Client.on_message(filters.command("approve_joinreq") & filters.private & admin_filter)
 @db_guard
 async def approve_joinreq_cmd(client: Client, message: Message):
     if len(message.command) < 3:
@@ -168,7 +168,7 @@ async def approve_joinreq_cmd(client: Client, message: Message):
         await message.reply_text(f"Failed to approve: <code>{e}</code>")
 
 
-@Client.on_message(filters.command("decline_joinreq") & filters.private & owner_filter)
+@Client.on_message(filters.command("decline_joinreq") & filters.private & admin_filter)
 @db_guard
 async def decline_joinreq_cmd(client: Client, message: Message):
     if len(message.command) < 3:
@@ -188,7 +188,7 @@ async def decline_joinreq_cmd(client: Client, message: Message):
         await message.reply_text(f"Failed to decline: <code>{e}</code>")
 
 
-@Client.on_message(filters.command("delreq") & filters.private & owner_filter)
+@Client.on_message(filters.command("delreq") & filters.private & admin_filter)
 @db_guard
 async def delreq_cmd(_, message: Message):
     # For ForceSub channels with "Request Mode", users must approve/request

@@ -2,14 +2,15 @@ import asyncio
 import re
 import aiohttp
 from pyrogram import Client, filters
-from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
+from pyrogram.types import Message, InlineKeyboardMarkup
 from database import db
-from utils.filters import owner_filter
+from utils.filters import admin_filter
 from utils.helpers import (
-    extract_title_name, extract_season_episode, extract_quality, slugify,
-    quality_sort_key, quality_from_height,
+    extract_title_name, extract_season_episode, extract_ep_total, extract_quality, slugify,
+    quality_sort_key, quality_from_height, parse_db_link,
 )
 from utils.anime_api import fetch_anime_info, format_auto_post, format_minimal_post
+from utils.post_kb import post_kb
 from utils.delivery import deliver_post
 from utils.guard import db_guard
 
@@ -67,34 +68,18 @@ def _quality_from_msg(msg: Message) -> str:
     return ""
 
 
-def _minimal_caption(title: str, season: str, ep: str, quality: str, powered_by: str, audio: str = "Chinese | Eng Sub") -> str:
+def _minimal_caption(title: str, season: str, ep: str, quality: str, powered_by: str, audio: str = "Chinese | Eng Sub", ep_total: str = "") -> str:
     """Same layout as format_auto_post — used when the API has no info for the release."""
-    return format_minimal_post(title, season, ep, quality, powered_by, audio)
+    return format_minimal_post(title, season, ep, quality, powered_by, audio, ep_total=ep_total)
 
 
 def _build_kb(code: str, qualities: list[str], link: str) -> InlineKeyboardMarkup:
     """Keyboard for the post-creation message.
 
-    Mixed qualities  -> one button per quality (clicking delivers that quality only).
-    Single quality / none -> one big Download / Watch button.
+    Every known quality gets its own button (two per row, ascending);
+    the owner row (Post to All Channels / Share Inline) goes below.
     """
-    rows = []
-    if len(qualities) > 1:
-        row = []
-        for q in qualities:
-            row.append(InlineKeyboardButton(f"🎬 {q}", callback_data=f"qs:{code}:{q}"))
-            if len(row) == 2:
-                rows.append(row)
-                row = []
-        if row:
-            rows.append(row)
-    else:
-        rows.append([InlineKeyboardButton("⬇️ Download / Watch", url=link)])
-    rows.append([
-        InlineKeyboardButton("Post to All Channels", callback_data=f"post_all:{code}"),
-        InlineKeyboardButton("Share Inline", switch_inline_query=code),
-    ])
-    return InlineKeyboardMarkup(rows)
+    return post_kb(code, qualities, link, extra_owner_row=True)
 
 
 async def _download_cover(url: str) -> bytes | None:
@@ -114,26 +99,9 @@ async def _download_cover(url: str) -> bytes | None:
         return None
 
 
-async def _save_and_send_pic(client: Client, message: Message, payload: dict, data: bytes, caption: str, reply_markup: InlineKeyboardMarkup):
-    """Send the cover bytes as the poster, save the returned file_id for future posts."""
-    sent = await message.reply_photo(data, caption=caption, reply_markup=reply_markup)
-    try:
-        fid = sent.photo.file_id if sent and sent.photo else None
-        if fid:
-            await db.save_pic(
-                payload["slug"], payload["title"], fid,
-                aliases=payload.get("aliases") or [payload["slug"]],
-                anilist_id=payload.get("anilist_id"),
-                mal_id=payload.get("mal_id"),
-            )
-    except Exception:
-        pass
-    return sent
-
-
-async def _finalize_post(client: Client, message: Message, payload: dict, photo_file_id: str | None = None):
+async def _post_artifacts(client: Client, message: Message, payload: dict, photo_file_id: str | None = None):
+    """Save the post to the DB and build (code, link, keyboard, caption)."""
     qualities = payload.get("qualities") or []
-
     code = await db.save_post({
         "db_channel_id": payload["db_channel_id"],
         "msg_ids": payload["msg_ids"],
@@ -144,6 +112,7 @@ async def _finalize_post(client: Client, message: Message, payload: dict, photo_
         "aliases": payload.get("aliases") or [],
         "season": payload.get("season") or "",
         "ep": payload.get("ep") or "",
+        "ep_total": payload.get("ep_total") or "",
         "quality": payload.get("quality") or "",
         "qualities": qualities,
         "msg_qualities": payload.get("msg_qualities") or {},
@@ -159,22 +128,18 @@ async def _finalize_post(client: Client, message: Message, payload: dict, photo_
         f"<b>Link:</b> <code>{link}</code>\n"
         f"<b>Inline Code:</b> <code>@{client.me.username} {code}</code>"
     )
+    return code, link, kb, caption
+
+
+async def _finalize_post(client: Client, message: Message, payload: dict, photo_file_id: str | None = None):
+    code, link, kb, caption = await _post_artifacts(client, message, payload, photo_file_id)
     if photo_file_id:
-        # Saved poster — send as-is (fast path)
+        # Saved/manual poster — send as-is (fast path)
         try:
             await message.reply_photo(photo_file_id, caption=caption, reply_markup=kb)
             return
         except Exception:
             pass
-    elif payload.get("cover"):
-        # API cover (URL) — download, send, and save the poster for future posts
-        data = await _download_cover(payload["cover"])
-        if data:
-            try:
-                await _save_and_send_pic(client, message, payload, data, caption, kb)
-                return
-            except Exception:
-                pass
     await message.reply_text(caption, reply_markup=kb)
 
 
@@ -203,8 +168,10 @@ async def _create_auto_post(
 ):
     base_name = extract_title_name(raw_name)
     season, ep = extract_season_episode(raw_name)
+    ep_total = extract_ep_total(raw_name)
     if ep_override:
         ep = ep_override
+        ep_total = "" if str(ep_override) == ep else ep_total
 
     # Per-file qualities, from the filename first, then actual file metadata.
     msg_qualities: dict[str, str] = {}
@@ -246,6 +213,7 @@ async def _create_auto_post(
             episode=ep,
             quality=quality_label,
             powered_by=powered_by,
+            ep_total=ep_total,
         )
         if not pic_doc:
             pic_doc = await db.find_pic(title_slug, aliases=all_aliases, anilist_id=info.get("anilist_id"))
@@ -257,7 +225,7 @@ async def _create_auto_post(
         title = base_name
         title_slug = slug
         all_aliases = [slug]
-        caption = _minimal_caption(title, season, ep, quality_label, powered_by)
+        caption = _minimal_caption(title, season, ep, quality_label, powered_by, ep_total=ep_total)
         if not pic_doc:
             pic_doc = await db.find_pic(slug)
         cover = ""
@@ -284,6 +252,7 @@ async def _create_auto_post(
         "mal_id": mal_id,
         "season": season_meta,
         "ep": ep,
+        "ep_total": ep_total,
         "quality": quality_label,
         "latest_season": latest_season,
         "episodes": info.get("episodes") if info else None,
@@ -295,12 +264,39 @@ async def _create_auto_post(
         await _finalize_post(client, message, payload, pic_doc["file_id"])
         return
 
-    # No saved pic -> fall back to the API cover (downloaded + saved).
-    # If there is no cover either, still send the post (plain text) — no dead-end.
-    await _finalize_post(client, message, payload, None)
+    # No saved poster — try the API cover (downloaded + saved).
+    cover = payload.get("cover") or ""
+    data = await _download_cover(cover) if cover else None
+    if data:
+        try:
+            code, link, kb, caption = await _post_artifacts(client, message, payload)
+            sent = await message.reply_photo(data, caption=caption, reply_markup=kb)
+            try:
+                fid = sent.photo.file_id if sent and sent.photo else None
+                if fid:
+                    await db.save_pic(
+                        payload["slug"], payload["title"], fid,
+                        aliases=payload.get("aliases") or [payload["slug"]],
+                        anilist_id=payload.get("anilist_id"),
+                        mal_id=payload.get("mal_id"),
+                    )
+            except Exception:
+                pass
+            return
+        except Exception:
+            pass
+
+    # No poster found anywhere — ask the user to send one instead of posting
+    # as bare text. The post is finalised when they reply with a photo
+    # (or force it out with /skip).
+    _WAITING_POSTER[message.from_user.id] = payload
+    await message.reply_text(
+        f"🖼 <b>No poster found</b> for <b>{payload['title']}</b>.\n\n"
+        "Send a poster photo now and I'll post with it — or send <code>/skip</code> to post as plain text."
+    )
 
 
-@Client.on_message(filters.photo & filters.private & owner_filter, group=1)
+@Client.on_message(filters.photo & filters.private & admin_filter, group=1)
 @db_guard
 async def handle_waiting_poster(client: Client, message: Message):
     uid = message.from_user.id
@@ -319,7 +315,7 @@ async def handle_waiting_poster(client: Client, message: Message):
     await _finalize_post(client, message, payload, fid)
 
 
-@Client.on_message(filters.command("skip") & filters.private & owner_filter)
+@Client.on_message(filters.command("skip") & filters.private & admin_filter)
 @db_guard
 async def skip_poster_cmd(client: Client, message: Message):
     uid = message.from_user.id
@@ -330,14 +326,23 @@ async def skip_poster_cmd(client: Client, message: Message):
     await _finalize_post(client, message, payload, None)
 
 
-@Client.on_message(filters.command("genlink") & filters.private & owner_filter)
+@Client.on_message(filters.command("genlink") & filters.private & admin_filter)
 @db_guard
 async def genlink_cmd(client: Client, message: Message):
-    db_ch = await db.get_primary_db_channel()
     if message.reply_to_message:
-        copied = await message.reply_to_message.copy(db_ch)
-        raw_name = _get_media_name(message.reply_to_message)
-        await _create_auto_post(client, message, db_ch, [copied.id], raw_name, msgs=[message.reply_to_message])
+        source = message.reply_to_message
+        raw_name = _get_media_name(source)
+        # If the replied file lives in a known DB channel — reference it directly
+        # instead of copying it into the primary one (no duplicate storage).
+        channels = await db.get_db_channels()
+        known_ids = {c["channel_id"] for c in channels}
+        chat_id = source.chat.id if source.chat and source.chat.id else None
+        if chat_id and chat_id in known_ids:
+            await _create_auto_post(client, message, chat_id, [source.id], raw_name, msgs=[source])
+            return
+        db_ch = await db.get_primary_db_channel()
+        copied = await source.copy(db_ch)
+        await _create_auto_post(client, message, db_ch, [copied.id], raw_name, msgs=[source])
         return
     if len(message.command) < 2:
         await message.reply_text("Reply to a file or use: <code>/genlink &lt;db_msg_link_or_id&gt;</code>")
@@ -346,23 +351,46 @@ async def genlink_cmd(client: Client, message: Message):
     if not mid:
         await message.reply_text("Invalid message link or ID.")
         return
+    # Resolve the link's channel — the post should reference the DB the file
+    # actually lives in, not always the primary one. Bare ids (no link) fall
+    # back to the primary channel.
+    link_chan = parse_db_link(message.command[1])[0]
+    db_ch = link_chan if link_chan else await db.get_primary_db_channel()
     msg = await client.get_messages(db_ch, mid)
     raw_name = _get_media_name(msg) if msg else "Release"
     await _create_auto_post(client, message, db_ch, [mid], raw_name, msgs=[msg] if msg else None)
 
 
-@Client.on_message(filters.command(["batch", "nbatch"]) & filters.private & owner_filter)
+@Client.on_message(filters.command(["batch", "nbatch"]) & filters.private & admin_filter)
 @db_guard
 async def batch_cmd(client: Client, message: Message):
     if len(message.command) < 3:
         await message.reply_text("Usage: <code>/batch &lt;first_msg_id_or_link&gt; &lt;last_msg_id_or_link&gt;</code>")
         return
-    first_id = _extract_msg_id(message.command[1])
-    last_id = _extract_msg_id(message.command[2])
+    first_chan, first_id = parse_db_link(message.command[1])
+    last_chan, last_id = parse_db_link(message.command[2])
+    if not first_id:
+        first_id = _extract_msg_id(message.command[1])
+    if not last_id:
+        last_id = _extract_msg_id(message.command[2])
     if not first_id or not last_id or first_id > last_id:
         await message.reply_text("Invalid message range.")
         return
-    db_ch = await db.get_primary_db_channel()
+    # A batch spread over two different DB channels — refuse with guidance
+    # (one batch = one DB channel; run one batch per channel).
+    if first_chan and last_chan and first_chan != last_chan:
+        await message.reply_text(
+            "These files look like they live in two different DB channels.\n"
+            "A batch spans one DB channel only — run one /batch per channel."
+        )
+        return
+    # Same channel (or no links — bare ids) — first link wins, bare ids fall back to primary.
+    if first_chan:
+        db_ch = first_chan
+    elif last_chan:
+        db_ch = last_chan
+    else:
+        db_ch = await db.get_primary_db_channel()
     msg_ids = list(range(first_id, last_id + 1))
 
     # Speed: analyze the first file; per-file qualities from name or metadata.
@@ -385,7 +413,7 @@ async def batch_cmd(client: Client, message: Message):
     )
 
 
-@Client.on_message(filters.command("custom_batch") & filters.private & owner_filter)
+@Client.on_message(filters.command("custom_batch") & filters.private & admin_filter)
 @db_guard
 async def custom_batch_cmd(client: Client, message: Message):
     if len(message.command) < 2:
@@ -395,12 +423,34 @@ async def custom_batch_cmd(client: Client, message: Message):
             "Post files by their IDs in any order — qualities are grouped automatically."
         )
         return
-    msg_ids = [_extract_msg_id(x) for x in message.command[1:]]
-    msg_ids = [m for m in msg_ids if m]
-    if not msg_ids:
+    # Resolve each arg to its DB channel — URLs pin files to the DB they
+    # live in; bare ids default to the primary channel.
+    primary_ch = await db.get_primary_db_channel()
+
+    resolved: list[tuple[int, int]] = []   # (msg_id, channel_id)
+    for x in message.command[1:]:
+        cid, mid = parse_db_link(x)
+        if not mid:
+            mid = _extract_msg_id(x)
+        if not mid:
+            continue
+        resolved.append((mid, cid or primary_ch))
+    if not resolved:
         await message.reply_text("No valid message IDs provided.")
         return
-    db_ch = await db.get_primary_db_channel()
+
+    # One DB per command — a mix of channels is rejected (run one /custom_batch
+    # per channel). Bare ids count as the primary channel.
+    channels_in_use = {cid for _, cid in resolved}
+    if len(channels_in_use) > 1:
+        await message.reply_text(
+            "These files live in two or more different DB channels.\n"
+            "A custom batch spans one DB channel only — run one /custom_batch per channel."
+        )
+        return
+    db_ch = next(iter(channels_in_use))
+
+    msg_ids = list(dict.fromkeys(mid for mid, _ in resolved))  # dedupe, keep order
 
     async def _safe_get(mid):
         try:
@@ -408,6 +458,7 @@ async def custom_batch_cmd(client: Client, message: Message):
             return m if m and not m.empty else None
         except Exception:
             return None
+
     raw_msgs = await asyncio.gather(*[_safe_get(mid) for mid in msg_ids])
     msgs = [m for m in raw_msgs]  # keep slots aligned with msg_ids
     first = raw_msgs[0] if raw_msgs else None
@@ -422,7 +473,7 @@ async def custom_batch_cmd(client: Client, message: Message):
 
 
 @Client.on_message(
-    filters.private & owner_filter & (filters.document | filters.video | filters.audio),
+    filters.private & admin_filter & (filters.document | filters.video | filters.audio),
     group=3,
 )
 @db_guard
