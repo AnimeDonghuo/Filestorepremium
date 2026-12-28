@@ -46,7 +46,7 @@ class Bot(Client):
         )
         self._web_runner: web.AppRunner | None = None
         self._reminder_task: asyncio.Task | None = None
-        self._db_health_task: asyncio.Task | None = None
+        self._db_watchdog_task: asyncio.Task | None = None
         self._db_ok: bool = True
 
     async def _start_web(self):
@@ -81,21 +81,26 @@ class Bot(Client):
         # 3. MongoDB — best effort, NEVER crash the bot over it.
         if db is None:
             log.error("DB_URI is not set in environment variables — database features unavailable.")
+            self._db_ok = False
         else:
             log.info("DNS probe: %s", _dns_probe_line())
             try:
                 await db.init_indexes()
                 log.info("MongoDB indexes ready")
+                self._db_ok = True
             except Exception as e:
-                # Degraded mode: keep running so health checks pass; a background
-                # loop retries in case Atlas/Koyeb networking recovers.
-                log.error(
+                # Degraded mode: keep running so health checks pass; the
+                # persistent watchdog below retries every 60 seconds until the
+                # connection recovers, whenever that happens.
+                log.warning(
                     "MongoDB unreachable at startup (%s) — running in degraded mode. "
                     "Check Atlas Network Access (0.0.0.0/0) and DB_URI.",
                     e,
                 )
                 self._db_ok = False
-                self._db_health_task = asyncio.create_task(self._db_health_loop())
+            # Persistent watchdog: always runs — stays alive whether startup
+            # was healthy or not, and self-heals on transient outages.
+            self._db_watchdog_task = asyncio.create_task(self._db_watchdog_loop())
 
         # 4. Auto-sync Telegram command menu buttons
         try:
@@ -109,7 +114,7 @@ class Bot(Client):
         self._reminder_task = asyncio.create_task(self._expiry_reminder_loop())
 
     async def stop(self, *args):
-        for task in (self._reminder_task, self._db_health_task):
+        for task in (self._reminder_task, self._db_watchdog_task):
             if task:
                 task.cancel()
                 try:
@@ -120,15 +125,26 @@ class Bot(Client):
             await self._web_runner.cleanup()
         await super().stop(*args)
 
-    async def _db_health_loop(self):
-        """Retry MongoDB connectivity periodically (self-heals transient failures)."""
-        for attempt in range(30):
-            await asyncio.sleep(20)
-            if await db.ping():
+    async def _db_watchdog_loop(self):
+        """Persistent connectivity check — self-heals after transient outages.
+
+        Runs for the lifetime of the process (not just at startup), so a bot
+        that boots healthy and then hits a network hiccup recovers on its own
+        instead of staying stuck in degraded mode forever. Pings every 60s and
+        logs a line on each health transition (healthy -> unhealthy or back).
+        """
+        while True:
+            await asyncio.sleep(60)
+            try:
+                ok = await db.ping()
+            except Exception:
+                ok = False
+            if ok and not self._db_ok:
                 log.info("MongoDB connection recovered")
                 self._db_ok = True
-                return
-        log.error("MongoDB still unreachable after retries — check DB_URI / Atlas Network Access.")
+            elif not ok and self._db_ok:
+                log.warning("MongoDB unreachable — DB commands will be guarded until recovery")
+                self._db_ok = False
 
     async def _expiry_reminder_loop(self):
         while True:
