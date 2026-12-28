@@ -27,8 +27,8 @@ class Bot(Client):
         self._web_runner: web.AppRunner | None = None
         self._reminder_task: asyncio.Task | None = None
 
-    async def start(self):
-        await super().start()
+    async def start(self, *, use_qr=False, except_ids=None):
+        await super().start(use_qr=use_qr, except_ids=except_ids)
         me = await self.get_me()
         self.me = me
         log.info("Bot started as @%s (id=%s)", me.username, me.id)
