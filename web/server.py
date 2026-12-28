@@ -40,7 +40,7 @@ def _html_page(title: str, body: str) -> web.Response:
     return web.Response(text=html, content_type="text/html")
 
 
-def _mini_app_page(title: str) -> web.Response:
+def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     html = """<!doctype html>
 <html lang="en">
 <head>
@@ -87,16 +87,22 @@ def _mini_app_page(title: str) -> web.Response:
   .ad-gate-count{font-size:2rem;font-weight:800;color:#93c5fd;letter-spacing:.02em;margin-bottom:14px}
   .ad-gate-count small{font-size:.78rem;color:#94a3b8;font-weight:600;letter-spacing:0}
   .ad-ok{background:#10b981;color:#04120a;border:none;border-radius:12px;padding:12px 20px;font-weight:800;cursor:pointer;font-size:.9rem}
+  .ads-done{display:none;position:fixed;inset:0;background:rgba(15,23,42,.97);z-index:40;align-items:center;justify-content:center;padding:22px;text-align:center}
+  .ads-done.on{display:flex}
+  .ads-done h2{color:#10b981;margin:0 0 8px;font-size:1.4rem}
+  .ads-done p{color:#cbd5e1;font-size:.9rem;line-height:1.5;margin:0 0 16px}
+  .btn-continue{display:inline-block;background:#3b82f6;color:#fff;text-decoration:none;padding:12px 24px;border-radius:12px;font-weight:800;font-size:.95rem}
+  .btn-continue:active{transform:scale(.97)}
 </style>
 </head>
-<body>
+<body data-bot-username="@BOTUSERNAME@">
 <div class="wrap">
   <header>
     <div class="logo">🎬</div>
     <div><h1>@TITLE@</h1><p>Search donghua &amp; anime</p></div>
   </header>
-  <div class="search"><input id="q" type="text" placeholder="Search posts…" autocomplete="off"><button type="button" id="go">Find</button></div>
-  <div class="stats">
+  <div class="search" id="searchBox"><input id="q" type="text" placeholder="Search posts…" autocomplete="off"><button type="button" id="go">Find</button></div>
+  <div class="stats" id="statsBox">
     <div class="stat"><b id="s-views">–</b><span>Views</span></div>
     <div class="stat"><b id="s-conv">–</b><span>Conversions</span></div>
     <div class="stat"><b id="s-posts">–</b><span>Posts</span></div>
@@ -111,14 +117,22 @@ def _mini_app_page(title: str) -> web.Response:
 <div class="ad-gate" id="adGate">
   <div class="ad-gate-card">
     <h2>📺 Ads Required</h2>
-    <p>You must watch at least <b>2 ads</b> before opening a post from the Mini App.<br>
-    This keeps the store ad-supported and independent.</p>
+    <p>You need at least <b>2 ads</b> before opening a post from the Mini App.<br>
+    Keep this tab open while the ads play.</p>
     <div class="ad-gate-count" id="adCount">0<small> / 2 ads</small></div>
     <div class="ad-gate-btns">
       <button class="ad-ok" id="gateWatchBtn" type="button">📺 Watch Ad</button>
     </div>
     <p style="margin-top:14px;font-size:.7rem;color:#94a3b8">Don't close this tab between ads — the ads count for this session only.</p>
   </div>
+</div>
+
+<!-- Ads mode: post verified / Get File -->
+<div class="ads-done" id="adsDone">
+  <h2>✅ Ads Complete</h2>
+  <p>You watched the required ads. Get your file now.</p>
+  <a class="btn-continue" id="getFileBtn" href="#" style="display:none">Get File</a>
+  <p style="margin-top:12px;font-size:.7rem;color:#94a3b8">If the button doesn't work, close this screen and tap the link in Telegram.</p>
 </div>
 
 <button class="btn-ad" id="adBtn" type="button">📺 Watch Ad</button>
@@ -234,14 +248,18 @@ def _mini_app_page(title: str) -> web.Response:
     }catch(e){}
     return false;
   }
+  function playAd(){
+    try { showSdkAd(); } catch(e) {}
+    recordAdView();
+    if (adCount >= requiredAds()) { if (gate) gate.classList.remove('on'); }
+  }
+  function requiredAds(){ return REQUIRED_ADS2; }
   function watchAd(btn){
     if (!btn) return;
     btn.disabled = true;
     var old = btn.textContent;
     btn.textContent = 'Loading…';
-    try { showSdkAd(); } catch(e) {}
-    recordAdView();
-    if (adCount >= 2) { if (gate) gate.classList.remove('on'); }
+    playAd();
     btn.textContent = 'Ad shown ✓';
     setTimeout(function(){ btn.disabled = false; btn.textContent = old || '📺 Watch Ad'; }, 3500);
   }
@@ -251,12 +269,69 @@ def _mini_app_page(title: str) -> web.Response:
   var gateBtn = document.getElementById('gateWatchBtn');
   if (gateBtn) gateBtn.addEventListener('click', function(){ watchAd(this); });
 
+  // ---- ads mode: bot's "Watch Ads" button opens the Mini App in ads mode ----
+  // The 2 ads auto-run; when both are done the file is verified server-side
+  // and a "Get File" button is shown.
+  var adToken = null;
+  try {
+    var params = new URLSearchParams(window.location.search);
+    adToken = params.get('ads');
+  } catch(e) {}
+  if (adToken) {
+    var botUsername = document.body.getAttribute('data-bot-username') || '';
+    var gridBox = document.getElementById('grid');
+    var searchBox = document.getElementById('searchBox');
+    var statsBox = document.getElementById('statsBox');
+    var statusText = document.getElementById('view-status');
+    if (searchBox) searchBox.style.display = 'none';
+    if (statsBox) statsBox.style.display = 'none';
+    if (gridBox) gridBox.style.display = 'none';
+    if (statusText) statusText.style.display = 'none';
+    if (floating) floating.style.display = 'none';
+    if (gate) gate.classList.add('on');
+
+    var verified = false;
+    function finishAds(){
+      if (verified) return;
+      verified = true;
+      postJSON('/api/app/verify-ads', {token: adToken, ads: adCount}).then(function(res){
+        var ok = res && res.status === 'ok';
+        if (gate) gate.classList.remove('on');
+        var done = document.getElementById('adsDone');
+        if (ok) {
+          var getFile = document.getElementById('getFileBtn');
+          if (getFile) {
+            var tgUrl = botUsername ? ('https://t.me/' + botUsername + '?start=v_' + encodeURIComponent(adToken)) : '';
+            getFile.setAttribute('href', tgUrl || '#');
+            getFile.style.display = 'inline-block';
+            getFile.addEventListener('click', function(e){
+              e.preventDefault();
+              if (tgUrl) openUrl(tgUrl);
+            });
+          }
+          if (done) done.classList.add('on');
+        } else {
+          // Stay in ads mode with the manual button visible.
+          var adStatusEl = document.getElementById('adStatus');
+          if (adStatusEl) { adStatusEl.style.display = 'block'; adStatusEl.textContent = 'Ads not completed yet — tap 📺 Watch Ad to finish.'; }
+          if (floating) { floating.style.display = 'block'; }
+        }
+      });
+    }
+    function autoRun(){
+      if (adCount >= REQUIRED_ADS2) { finishAds(); return; }
+      playAd();
+      setTimeout(autoRun, 4500);
+    }
+    setTimeout(autoRun, 1200);
+  }
+
   updateGate(false);
 })();
 </script>
 </body>
 </html>"""
-    html = html.replace('@TITLE@', title)
+    html = html.replace('@TITLE@', title).replace('@BOTUSERNAME@', bot_username)
     return web.Response(text=html, content_type="text/html")
 
 
@@ -475,7 +550,11 @@ def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Applicati
     # ---------- MINI APP ----------
 
     async def app_page(_request: web.Request):
-        return _mini_app_page("File Store Premium")
+        try:
+            username = bot_username_getter() or ""
+        except Exception:
+            username = ""
+        return _mini_app_page("File Store Premium", username)
 
     async def app_posts(request: web.Request):
         q = (request.query.get("q") or "").strip()
@@ -523,6 +602,29 @@ def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Applicati
             pass
         return web.json_response({"status": "ok"})
 
+    async def app_verify_ads(request: web.Request):
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        token = str(payload.get("token") or "").strip()
+        try:
+            ads = int(payload.get("ads") or 0)
+        except Exception:
+            ads = 0
+        if not token:
+            return web.json_response({"status": "error", "error": "missing token"}, status=400)
+        sess = await db.get_verify_session(token)
+        if not sess or sess.get("mode") != "ads":
+            return web.json_response({"status": "error", "error": "session not found"}, status=404)
+        if ads < 2:
+            return web.json_response({"status": "error", "error": "not enough ads"}, status=400)
+        first_verify = not sess.get("verified")
+        await db.update_verify_session(token, verified=True)
+        if first_verify and sess.get("post_code"):
+            await db.inc_verify_count(sess["post_code"])
+        return web.json_response({"status": "ok"})
+
     async def app_stats(_request: web.Request):
         try:
             stats = await db.mini_app_stats()
@@ -537,6 +639,7 @@ def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Applicati
     app.router.add_get("/api/app/posts", app_posts)
     app.router.add_post("/api/app/view", app_view)
     app.router.add_post("/api/app/conversion", app_conversion)
+    app.router.add_post("/api/app/verify-ads", app_verify_ads)
     app.router.add_get("/api/app/stats", app_stats)
     app.router.add_get("/go/short/{token}", go_short)
     app.router.add_get("/cb/short/{token}", cb_short)

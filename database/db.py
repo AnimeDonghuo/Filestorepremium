@@ -258,6 +258,16 @@ class Database:
         else:
             await self.join_reqs.delete_many({"channel_id": channel_id})
 
+    async def get_join_reqs(self, channel_id: Optional[int] = None) -> list[dict]:
+        if channel_id is None:
+            docs = [d async for d in self.join_reqs.find({})]
+        else:
+            docs = [d async for d in self.join_reqs.find({"channel_id": channel_id})]
+        return docs
+
+    async def remove_join_req(self, channel_id: int, user_id: int):
+        await self.join_reqs.delete_one({"channel_id": channel_id, "user_id": user_id})
+
     # ---------- DB CHANNELS ----------
     async def add_db_channel(self, channel_id: int, label: str = "", is_primary: bool = False):
         if is_primary:

@@ -40,6 +40,38 @@ async def _resolve_public_url(file_id: str) -> str | None:
         log.warning("_resolve_public_url failed for file_id: %s", e)
     return None
 
+
+async def _photo_meta(url: str):
+    """Fetch a public image URL and return (size, width, height) or None.
+
+    The Stars invoice's photo must carry a real size and image dimensions —
+    without them pyrogram builds an InputWebDocument with None fields and the
+    send fails.
+    """
+    if not url:
+        return None
+    try:
+        import aiohttp
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.read()
+        if not data:
+            return None
+        w = h = None
+        try:
+            from PIL import Image
+            import io
+            img = Image.open(io.BytesIO(data))
+            w, h = img.size
+        except Exception:
+            return None  # cannot supply dimensions — drop the photo instead of crashing
+        return len(data), w, h
+    except Exception as e:
+        log.warning("_photo_meta failed for %s: %s", url, e)
+        return None
+
 _PLAN_SETUP: dict[int, dict] = {}
 _WAITING_SS: set[int] = set()
 _SS_COOLDOWN: dict[int, float] = {}
@@ -304,8 +336,17 @@ async def buy_star_cb(client: Client, query: CallbackQuery):
             except Exception:
                 pic = ""
     photo_url = None
+    photo_size = photo_width = photo_height = None
     if pic:
         photo_url = await _resolve_public_url(pic)
+        if photo_url:
+            meta = await _photo_meta(photo_url)
+            if meta:
+                photo_size, photo_width, photo_height = meta
+            else:
+                # Photo can't be verified — send the invoice without it rather
+                # than crashing on an unsized InputWebDocument.
+                photo_url = None
     desc = (
         f"Instant VIP Premium — {dur_label}. No ads, no shortlink verification, "
         "direct file downloads, and early access to new uploads."
@@ -322,6 +363,9 @@ async def buy_star_cb(client: Client, query: CallbackQuery):
         )
         if photo_url:
             inv["photo_url"] = photo_url
+            inv["photo_size"] = photo_size
+            inv["photo_width"] = photo_width
+            inv["photo_height"] = photo_height
         await client.send_invoice(**inv)
         await query.answer()
     except Exception as e:

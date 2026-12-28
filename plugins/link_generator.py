@@ -5,15 +5,18 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from database import db
 from utils.filters import owner_filter
-from utils.helpers import extract_title_name, extract_season_episode, extract_quality, slugify
-from utils.anime_api import fetch_anime_info, format_auto_post
+from utils.helpers import (
+    extract_title_name, extract_season_episode, extract_quality, slugify,
+    quality_sort_key, quality_from_height,
+)
+from utils.anime_api import fetch_anime_info, format_auto_post, format_minimal_post
 from utils.delivery import deliver_post
 from utils.guard import db_guard
 
 # Waiting for missing donghua poster from admin: user_id -> pending post payload
 _WAITING_POSTER: dict[int, dict] = {}
 
-_QUALITY_RANK = {"360p": 1, "480p": 2, "720p": 3, "1080p": 4, "2160p": 5}
+_SEPARATOR = "────────────────────"
 
 
 def _extract_msg_id(text: str) -> int | None:
@@ -41,31 +44,52 @@ def _get_media_name(msg: Message) -> str:
 
 
 def _sorted_qualities(qs: list[str]) -> list[str]:
-    return sorted(set(q for q in qs if q), key=lambda q: _QUALITY_RANK.get(q, 9))
+    return sorted(set(q for q in qs if q), key=quality_sort_key)
 
 
-def _quality_of(name: str) -> str:
-    return extract_quality(name) or ""
+def _quality_from_msg(msg: Message) -> str:
+    """Quality for one file: from the name/caption first, then actual metadata."""
+    if msg is None:
+        return ""
+    q = extract_quality(_get_media_name(msg))
+    if q:
+        return q
+    # Actual file metadata — no download needed.
+    try:
+        if msg.video and getattr(msg.video, "height", None):
+            return quality_from_height(msg.video.height)
+        if msg.photo and getattr(msg.photo, "height", None):
+            return quality_from_height(msg.photo.height)
+        if msg.document and getattr(msg.document, "height", None):
+            return quality_from_height(msg.document.height)
+    except Exception:
+        pass
+    return ""
 
 
-def _build_kb(code: str, qualities: list[str], counts: dict, link: str) -> InlineKeyboardMarkup:
+def _minimal_caption(title: str, season: str, ep: str, quality: str, powered_by: str, audio: str = "Chinese | Eng Sub") -> str:
+    """Same layout as format_auto_post — used when the API has no info for the release."""
+    return format_minimal_post(title, season, ep, quality, powered_by, audio)
+
+
+def _build_kb(code: str, qualities: list[str], link: str) -> InlineKeyboardMarkup:
     """Keyboard for the post-creation message.
 
-    One quality  -> single button carrying the quality name.
-    Mixed        -> one button per quality (deliver only that quality on click).
+    Mixed qualities  -> one button per quality (clicking delivers that quality only).
+    Single quality / none -> one big Download / Watch button.
     """
     rows = []
     if len(qualities) > 1:
+        row = []
         for q in qualities:
-            n = counts.get(q, 1)
-            rows.append([InlineKeyboardButton(
-                f"⬇ Download {q} ({n} file{'s' if n != 1 else ''})",
-                callback_data=f"qs:{code}:{q}",
-            )])
-    elif qualities:
-        rows.append([InlineKeyboardButton(f"⬇ Download {qualities[0]}", url=link)])
+            row.append(InlineKeyboardButton(f"🎬 {q}", callback_data=f"qs:{code}:{q}"))
+            if len(row) == 2:
+                rows.append(row)
+                row = []
+        if row:
+            rows.append(row)
     else:
-        rows.append([InlineKeyboardButton("Download / Watch", url=link)])
+        rows.append([InlineKeyboardButton("⬇️ Download / Watch", url=link)])
     rows.append([
         InlineKeyboardButton("Post to All Channels", callback_data=f"post_all:{code}"),
         InlineKeyboardButton("Share Inline", switch_inline_query=code),
@@ -109,11 +133,6 @@ async def _save_and_send_pic(client: Client, message: Message, payload: dict, da
 
 async def _finalize_post(client: Client, message: Message, payload: dict, photo_file_id: str | None = None):
     qualities = payload.get("qualities") or []
-    counts: dict[str, int] = {}
-    msg_qualities = payload.get("msg_qualities") or {}
-    for q in msg_qualities.values():
-        if q:
-            counts[q] = counts.get(q, 0) + 1
 
     code = await db.save_post({
         "db_channel_id": payload["db_channel_id"],
@@ -127,14 +146,14 @@ async def _finalize_post(client: Client, message: Message, payload: dict, photo_
         "ep": payload.get("ep") or "",
         "quality": payload.get("quality") or "",
         "qualities": qualities,
-        "msg_qualities": msg_qualities,
+        "msg_qualities": payload.get("msg_qualities") or {},
         "latest_season": payload.get("latest_season") or "",
         "episodes": payload.get("episodes"),
         "anilist_id": payload.get("anilist_id"),
         "mal_id": payload.get("mal_id"),
     })
     link = f"https://t.me/{client.me.username}?start={code}"
-    kb = _build_kb(code, qualities, counts, link)
+    kb = _build_kb(code, qualities, link)
     caption = (
         f"{payload['caption']}\n\n"
         f"<b>Link:</b> <code>{link}</code>\n"
@@ -172,47 +191,73 @@ async def _channel_powered_by(client: Client, db_channel_id: int) -> str:
         return fallback
 
 
-async def _create_auto_post(client: Client, message: Message, db_channel_id: int, msg_ids: list[int], raw_name: str, ep_override: str = "", quality_override: str = "", extra_line: str = "", msg_qualities: dict | None = None):
+async def _create_auto_post(
+    client: Client,
+    message: Message,
+    db_channel_id: int,
+    msg_ids: list[int],
+    raw_name: str,
+    msgs: list | None = None,
+    ep_override: str = "",
+    quality_override: str = "",
+):
     base_name = extract_title_name(raw_name)
     season, ep = extract_season_episode(raw_name)
-    quality = quality_override or extract_quality(raw_name)
     if ep_override:
         ep = ep_override
+
+    # Per-file qualities, from the filename first, then actual file metadata.
+    msg_qualities: dict[str, str] = {}
+    if msgs:
+        for mid, m in zip(msg_ids, msgs):
+            q = _quality_from_msg(m)
+            if q:
+                msg_qualities[str(mid)] = q
+    qualities = _sorted_qualities(list(msg_qualities.values()))
+    if not qualities:
+        fallback_q = quality_override or extract_quality(raw_name)
+        if fallback_q:
+            if len(msg_ids) == 1:
+                # Single file — the fallback quality belongs to that file.
+                msg_qualities[str(msg_ids[0])] = fallback_q
+                qualities = [fallback_q]
+            else:
+                # Multi-file — keep it as a label only (files stay unlabeled).
+                qualities = [fallback_q]
+    quality_label = " | ".join(qualities)
     slug = slugify(base_name)
     powered_by = await _channel_powered_by(client, db_channel_id)
 
     # --- saved poster FIRST (fast path, avoids a slow API fetch entirely) ---
     pic_doc = await db.find_pic(slug)
-    found_saved = bool(pic_doc)
-
     # --- AniList API for metadata / info block (skipped when the saved poster
     #     gives everything we need — keeps the flow fast) ---
-    info = None if found_saved else await fetch_anime_info(base_name)
-    latest_season = (info or {}).get("latest_season") or ""   # 'Season 7'
+    info = None if pic_doc else await fetch_anime_info(base_name)
+    latest_season = (info or {}).get("latest_season") or ""
+
     if info:
         title = info["title"]
         title_slug = slugify(title)
         synonyms = [slugify(s) for s in info.get("synonyms", []) if slugify(s)]
         all_aliases = list({slug, title_slug, *synonyms})
-        caption = format_auto_post(info, base_name, season=season, episode=ep, quality=quality, powered_by=powered_by)
-        # Re-check the saved poster with the API-derived aliases + anilist id
+        caption = format_auto_post(
+            info, base_name,
+            season=season,
+            episode=ep,
+            quality=quality_label,
+            powered_by=powered_by,
+        )
         if not pic_doc:
             pic_doc = await db.find_pic(title_slug, aliases=all_aliases, anilist_id=info.get("anilist_id"))
         cover = info.get("cover", "")
         anilist_id = info.get("anilist_id")
         mal_id = info.get("mal_id")
     else:
-        # API missed — build a minimal caption from the file description
+        # API missed — same shape as the usual info block, filename-derived
         title = base_name
         title_slug = slug
         all_aliases = [slug]
-        caption = f"<b>{title}</b>"
-        if quality:
-            caption += f"\n<b>Quality:</b> {quality}"
-        if season or ep:
-            caption += f"\n<b>Season:</b> {season or '-'}  <b>Episode:</b> {ep or '-'}"
-        if powered_by:
-            caption += f"\n\n🔗 <b>Powered By</b> {powered_by}"
+        caption = _minimal_caption(title, season, ep, quality_label, powered_by)
         if not pic_doc:
             pic_doc = await db.find_pic(slug)
         cover = ""
@@ -224,17 +269,6 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
     season_meta = season or latest_season
     if season_meta.startswith("Season "):
         season_meta = f"S{int(season_meta.split()[-1])}"
-
-    # --- quality-aware payload (mixed batches get one button per quality) ---
-    if msg_qualities is None:
-        msg_qualities = {}
-        for mid in msg_ids:
-            name = raw_name if len(msg_ids) <= 1 else ""
-            q = quality if len(msg_ids) <= 1 else ""
-            msg_qualities[str(mid)] = q
-    qualities = _sorted_qualities(list(msg_qualities.values()))
-    if not qualities and quality:
-        qualities = [quality]
 
     payload = {
         "db_channel_id": db_channel_id,
@@ -250,13 +284,10 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
         "mal_id": mal_id,
         "season": season_meta,
         "ep": ep,
-        "quality": qualities[0] if qualities else "",
+        "quality": quality_label,
         "latest_season": latest_season,
         "episodes": info.get("episodes") if info else None,
     }
-
-    if extra_line:
-        payload["caption"] = (payload["caption"] or "") + "\n" + extra_line
 
     if pic_doc:
         # Auto-merge any newly discovered API synonyms as aliases
@@ -264,17 +295,9 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
         await _finalize_post(client, message, payload, pic_doc["file_id"])
         return
 
-    # No saved pic found -> try the API cover (auto-downloaded + saved as poster)
-    if cover:
-        await _finalize_post(client, message, payload, None)
-        return
-
-    # No saved pic and no cover -> ask owner to send poster (or /skip)
-    _WAITING_POSTER[message.from_user.id] = payload
-    await message.reply_text(
-        f"No saved pic found for <b>{title}</b>.\n"
-        "Please send the poster photo now so I can save it for future episodes (or send <code>/skip</code> to use the API cover)."
-    )
+    # No saved pic -> fall back to the API cover (downloaded + saved).
+    # If there is no cover either, still send the post (plain text) — no dead-end.
+    await _finalize_post(client, message, payload, None)
 
 
 @Client.on_message(filters.photo & filters.private & owner_filter, group=1)
@@ -314,7 +337,7 @@ async def genlink_cmd(client: Client, message: Message):
     if message.reply_to_message:
         copied = await message.reply_to_message.copy(db_ch)
         raw_name = _get_media_name(message.reply_to_message)
-        await _create_auto_post(client, message, db_ch, [copied.id], raw_name)
+        await _create_auto_post(client, message, db_ch, [copied.id], raw_name, msgs=[message.reply_to_message])
         return
     if len(message.command) < 2:
         await message.reply_text("Reply to a file or use: <code>/genlink &lt;db_msg_link_or_id&gt;</code>")
@@ -325,7 +348,7 @@ async def genlink_cmd(client: Client, message: Message):
         return
     msg = await client.get_messages(db_ch, mid)
     raw_name = _get_media_name(msg) if msg else "Release"
-    await _create_auto_post(client, message, db_ch, [mid], raw_name)
+    await _create_auto_post(client, message, db_ch, [mid], raw_name, msgs=[msg] if msg else None)
 
 
 @Client.on_message(filters.command(["batch", "nbatch"]) & filters.private & owner_filter)
@@ -342,33 +365,23 @@ async def batch_cmd(client: Client, message: Message):
     db_ch = await db.get_primary_db_channel()
     msg_ids = list(range(first_id, last_id + 1))
 
-    # Speed: ONLY the first file's description is analyzed — other files are
-    # only quality-checked (parallel fetch, no anime-info / no caption build).
+    # Speed: analyze the first file; per-file qualities from name or metadata.
     async def _safe_get(mid):
         try:
             m = await client.get_messages(db_ch, mid)
-            return _get_media_name(m) if m else ""
+            return m if m and not m.empty else None
         except Exception:
-            return ""
-    names = await asyncio.gather(*[_safe_get(mid) for mid in msg_ids])
-    raw_name = names[0] if names and names[0] else "Batch Release"
+            return None
+    raw_msgs = await asyncio.gather(*[_safe_get(mid) for mid in msg_ids])
+    msgs = [m for m in raw_msgs]  # keep slots aligned with msg_ids
+    first = raw_msgs[0] if raw_msgs else None
+    raw_name = _get_media_name(first) if first else "Batch Release"
     _, ep = extract_season_episode(raw_name)
-
-    # Per-file qualities (for the quality-aware buttons)
-    msg_qualities = {str(mid): _quality_of(n) for mid, n in zip(msg_ids, names)}
-    first_q = _quality_of(names[0]) if names and names[0] else ""
-
-    # Extra info line when other files carry mixed qualities
-    extra = ""
-    other = _sorted_qualities([_quality_of(n) for n in names[1:]])
-    if other and first_q and other not in (first_q,):
-        extra = f"<b>Other file qualities:</b> {', '.join(other)}"
 
     await _create_auto_post(
         client, message, db_ch, msg_ids, raw_name,
+        msgs=msgs,
         ep_override=ep or None,
-        msg_qualities=msg_qualities,
-        extra_line=extra,
     )
 
 
@@ -376,7 +389,11 @@ async def batch_cmd(client: Client, message: Message):
 @db_guard
 async def custom_batch_cmd(client: Client, message: Message):
     if len(message.command) < 2:
-        await message.reply_text("Usage: <code>/custom_batch 101 105 110</code>")
+        await message.reply_text(
+            "Usage: <code>/custom_batch &lt;msg_id_or_link&gt; [more…]</code>\n"
+            "Example: <code>/custom_batch 101 105 110</code>\n"
+            "Post files by their IDs in any order — qualities are grouped automatically."
+        )
         return
     msg_ids = [_extract_msg_id(x) for x in message.command[1:]]
     msg_ids = [m for m in msg_ids if m]
@@ -384,28 +401,23 @@ async def custom_batch_cmd(client: Client, message: Message):
         await message.reply_text("No valid message IDs provided.")
         return
     db_ch = await db.get_primary_db_channel()
-    # Only the first file's description is analyzed; the rest are quality-only.
+
     async def _safe_get(mid):
         try:
             m = await client.get_messages(db_ch, mid)
-            return _get_media_name(m) if m else ""
+            return m if m and not m.empty else None
         except Exception:
-            return ""
-    names = await asyncio.gather(*[_safe_get(mid) for mid in msg_ids])
-    raw_name = names[0] if names and names[0] else "Custom Batch"
+            return None
+    raw_msgs = await asyncio.gather(*[_safe_get(mid) for mid in msg_ids])
+    msgs = [m for m in raw_msgs]  # keep slots aligned with msg_ids
+    first = raw_msgs[0] if raw_msgs else None
+    raw_name = _get_media_name(first) if first else "Custom Batch"
     _, ep = extract_season_episode(raw_name)
-    msg_qualities = {str(mid): _quality_of(n) for mid, n in zip(msg_ids, names)}
-    first_q = _quality_of(names[0]) if names and names[0] else ""
-    other = _sorted_qualities([_quality_of(n) for n in names[1:]])
-    extra = ""
-    if other and first_q and other not in (first_q,):
-        extra = f"<b>Other file qualities:</b> {', '.join(other)}"
 
     await _create_auto_post(
         client, message, db_ch, msg_ids, raw_name,
+        msgs=msgs,
         ep_override=ep or None,
-        msg_qualities=msg_qualities,
-        extra_line=extra,
     )
 
 
@@ -418,7 +430,7 @@ async def direct_file_upload(client: Client, message: Message):
     db_ch = await db.get_primary_db_channel()
     copied = await message.copy(db_ch)
     raw_name = _get_media_name(message)
-    await _create_auto_post(client, message, db_ch, [copied.id], raw_name)
+    await _create_auto_post(client, message, db_ch, [copied.id], raw_name, msgs=[message])
 
 
 @Client.on_callback_query(filters.regex(r"^qs:(.+):(.+)$"))
@@ -430,5 +442,5 @@ async def quality_button_cb(client: Client, query):
     if not post:
         await query.answer("Post not found.", show_alert=True)
         return
-    await query.answer(f"⬇ Delivering only {quality} files…")
+    await query.answer(f"🎬 Delivering only {quality} files…")
     await deliver_post(client, query.message, post, user=query.from_user, quality_filter=quality)

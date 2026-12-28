@@ -15,42 +15,55 @@ from utils.filters import owner_filter
 from utils.guard import db_guard
 import config
 
-# Default channel for INLINE results — the link is embedded in the caption
-# so inline users land in that channel (inline mode only).
+# Default channel for INLINE results — shown as an inline-only caption tag.
 INLINE_DEFAULT_CHANNEL_USERNAME = "@Ayu_bots"
-INLINE_DEFAULT_CHANNEL_URL = "https://t.me/+VyE1l3CT45U4ZmU1"
 
 
 def _inline_caption(cap: str) -> str:
-    import re
+    # INLINE results carry the inline-only "Powered By @Ayu_bots" tag and no
+    # join-link. The tag comes after the info block, not before.
     lines = (cap or "").splitlines()
     while lines and "Powered By" in lines[-1]:
         lines.pop()
     inline_cap = "\n".join(lines).strip()
     inline_cap = (
         (inline_cap + "\n\n") if inline_cap else ""
-    ) + (
-        f"🔗 <b>Powered By</b> {INLINE_DEFAULT_CHANNEL_USERNAME} — "
-        f"<a href=\"{INLINE_DEFAULT_CHANNEL_URL}\">Join our channel</a>"
-    )
+    ) + f"🔗 <b>Powered By</b> {INLINE_DEFAULT_CHANNEL_USERNAME}"
     return inline_cap
 
 
 @Client.on_message(filters.command(["setpostchnl", "addpostchnl"]) & filters.private & owner_filter)
 @db_guard
 async def set_post_chnl_cmd(client: Client, message: Message):
-    if len(message.command) < 2:
-        await message.reply_text("Usage: <code>/setpostchnl -1001234567890</code>")
+    # /setpostchnl <channel_id> [more_channel_ids…] — one post is sent to all of them
+    ids_raw = [x for x in message.command[1:] if x.strip()]
+    if not ids_raw:
+        msg = (
+            "<b>Add post channel(s)</b>\n\n"
+            "One post is sent to every listed channel at a time.\n"
+            "Usage: <code>/setpostchnl -1001234567890</code> or <code>/setpostchnl -100111 -100222 -100333</code>\n"
+            "Remove one with: <code>/delpostchnl &lt;channel_id&gt;</code>\n"
+            "List them with: <code>/listpostchnl</code>"
+        )
+        await message.reply_text(msg)
         return
-    try:
-        cid = int(message.command[1])
-        chat = await client.get_chat(cid)
-        title = chat.title or str(cid)
-    except Exception as e:
-        await message.reply_text(f"Failed to access channel: <code>{e}</code>")
-        return
-    await db.add_post_channel(cid, title=title)
-    await message.reply_text(f"Added post channel: <b>{title}</b> (<code>{cid}</code>)")
+    added, failed = [], []
+    for x in ids_raw:
+        try:
+            cid = int(x)
+            chat = await client.get_chat(cid)
+            title = chat.title or str(cid)
+        except Exception as e:
+            failed.append(f"<code>{x}</code> ({e})")
+            continue
+        await db.add_post_channel(cid, title=title)
+        added.append(f"<b>{title}</b> (<code>{cid}</code>)")
+    out = []
+    if added:
+        out.append("<b>Added post channel(s):</b>\n" + "\n".join(f"• {a}" for a in added))
+    if failed:
+        out.append("<b>Failed:</b>\n" + "\n".join(f"• {f}" for f in failed))
+    await message.reply_text("\n\n".join(out) or "Nothing added.")
 
 
 @Client.on_message(filters.command("delpostchnl") & filters.private & owner_filter)
@@ -101,13 +114,10 @@ async def post_all_cb(client: Client, query: CallbackQuery):
     ok = fail = 0
     for ch in channels:
         try:
-            chat = await client.get_chat(ch["channel_id"])
-            powered = f"@{chat.username}" if getattr(chat, "username", None) else (ch.get("title") or chat.title or "")
-            ch_cap = f"{cap}\n🔗 <b>Powered By</b> {powered}" if powered else cap
             if pic:
-                await client.send_photo(ch["channel_id"], pic, caption=ch_cap, reply_markup=kb)
+                await client.send_photo(ch["channel_id"], pic, caption=cap, reply_markup=kb)
             else:
-                await client.send_message(ch["channel_id"], ch_cap, reply_markup=kb)
+                await client.send_message(ch["channel_id"], cap, reply_markup=kb)
             ok += 1
         except Exception:
             fail += 1

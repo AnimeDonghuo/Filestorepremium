@@ -45,8 +45,50 @@ def extract_season_episode(raw: str) -> tuple[str, str]:
 
 
 def extract_quality(raw: str) -> str:
-    m = re.search(r"\b(2160p|1080p|720p|480p|360p)\b", raw, re.I)
-    return m.group(1).lower() if m else ""
+    """Return the first quality token like '720p' or '720p-eng' (lowercased).
+
+    Accepts '360p', '480p', '720p', '1080p', '2160p' / '4k' / 'uhd', with an
+    optional '-eng' / '-dual' / '-hindi' / '-sub' suffix.
+    """
+    m = re.search(r"(?:^|[\s._\-\[\(])(2160p|4k|uhd|1080p|720p|480p|360p)(?:\s*[-_]\s*(eng|dual|hindi|sub))?(?:\b|$)", raw or "", re.I)
+    if not m:
+        return ""
+    token = m.group(1).lower()
+    token = {"4k": "2160p", "uhd": "2160p"}.get(token, token)
+    suffix = (m.group(2) or "").lower()
+    return f"{token}-{suffix}" if suffix else token
+
+
+def quality_sort_key(q: str) -> int:
+    """Numerical sort key so qualities auto-sort ascending (360p < 480p < 720p < 1080p < 2160p)."""
+    q = (q or "").strip().lower()
+    m = re.match(r"(2160p|4k|uhd|1080p|720p|480p|360p)", q)
+    if not m:
+        return 9999
+    token = m.group(1)
+    if token in ("4k", "uhd"):
+        return 2160
+    m2 = re.match(r"(\d+)p", token)
+    return int(m2.group(1)) if m2 else 9999
+
+
+def quality_from_height(height: int | None) -> str:
+    """Best-effort quality from an actual (non-downloaded) file height."""
+    try:
+        h = int(height or 0)
+    except Exception:
+        return ""
+    if h >= 2000:
+        return "2160p"
+    if h >= 1000:
+        return "1080p"
+    if h >= 700:
+        return "720p"
+    if h >= 410:
+        return "480p"
+    if h >= 330:
+        return "360p"
+    return ""
 
 
 def extract_title_name(raw: str) -> str:

@@ -14,7 +14,7 @@ from database import db
 from utils.helpers import (
     extract_title_name, extract_season_episode, extract_quality, slugify,
 )
-from utils.anime_api import fetch_anime_info, format_auto_post
+from utils.anime_api import fetch_anime_info, format_auto_post, format_minimal_post
 
 MAX_BYTES = 500 * 1024 * 1024  # 500 MB cap
 
@@ -160,14 +160,10 @@ async def create_and_link(client, job: dict) -> dict:
         cover = ""
         post_id = None
         mal_id = None
-        post_caption = f"<b>{title_final}</b>"
-        if s:
-            post_caption += f"\n🏷 {s}"
-        if e:
-            post_caption += f" · Ep {e}"
-        if quality:
-            post_caption += f" · {quality}"
-        synopsis_caption = post_caption
+        # Same info-block layout as the normal auto-post flow.
+        synopsis_caption = format_minimal_post(
+            title_final, s, e, quality, powered_by=f"@{username}",
+        )
 
     caption_used = synopsis_caption or ""
     if caption and not info:

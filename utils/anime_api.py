@@ -195,6 +195,38 @@ def _clean_synopsis(text: str, limit: int = 240) -> str:
     return clean
 
 
+def format_minimal_post(
+    title: str,
+    season: str = "",
+    episode: str = "",
+    quality: str = "",
+    powered_by: str = "",
+    audio: str = "Chinese | Eng Sub",
+) -> str:
+    """Same layout as format_auto_post — used when the API returns no info.
+
+    Shows the usual info block (Title, Audio, Season, Quality, Episode,
+    Genres, Powered By) with whatever metadata the filename/caller provides.
+    """
+    sep = "────────────────────"
+    lines = [
+        f"<b>{title}</b>",
+        sep,
+        f"▸ <b>Audio</b> ≂ {audio}",
+    ]
+    if season:
+        lines.append(f"▸ <b>Season</b> ≂ {season}")
+    if quality:
+        lines.append(f"▸ <b>Quality</b> ≂ {quality}")
+    if episode:
+        lines.append(f"▸ <b>Episode</b> ≂ {episode}")
+    lines.append(f"▸ <b>Genres</b> ≂ #Donghua")
+    lines.append(sep)
+    if powered_by:
+        lines.append(f"🔗 <b>Powered By</b> {powered_by}")
+    return "\n".join(lines)
+
+
 def format_auto_post(
     info: dict,
     fallback_title: str,

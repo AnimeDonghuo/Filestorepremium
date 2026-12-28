@@ -7,7 +7,7 @@ Used by /start (regular post path), the /search results and the verification
 import asyncio
 import time
 from pyrogram import Client
-from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
+from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 
 from database import db
 from utils.filters import get_missing_fsubs
@@ -128,7 +128,15 @@ async def _send_verification_menu(client: Client, message: Message, post: dict, 
         tok = sign_token((user or message.from_user).id, post["code"], "ads")
         await db.create_verify_session(tok, (user or message.from_user).id, post["code"], "ads", quality_filter=quality_filter)
         ads_count = int(settings.get("ads_count", 2) or 2)
-        buttons.append([InlineKeyboardButton(f"2. Watch Ads ({ads_count} Ads)", url=f"{config.BASE_URL}/go/ads/{tok}")])
+        if config.MINI_APP_URL and "0.0.0.0" not in config.MINI_APP_URL:
+            # Open the Mini App and auto-run the ads; the Mini App verifies the
+            # session after the ads complete and shows the Get File button.
+            buttons.append([InlineKeyboardButton(
+                f"2. Watch Ads ({ads_count} Ads)",
+                web_app=WebAppInfo(url=f"{config.MINI_APP_URL}?ads={tok}"),
+            )])
+        else:
+            buttons.append([InlineKeyboardButton(f"2. Watch Ads ({ads_count} Ads)", url=f"{config.BASE_URL}/go/ads/{tok}")])
     if settings.get("plan_enabled"):
         buttons.append([InlineKeyboardButton("3. Show Plan (VIP / No Ads)", callback_data="show_plan")])
 

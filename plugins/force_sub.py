@@ -5,6 +5,14 @@ from utils.filters import owner_filter
 from utils.guard import db_guard
 
 
+def _fmt_time(ts: int) -> str:
+    import datetime
+    try:
+        return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return "unknown"
+
+
 @Client.on_message(filters.command("addchnl") & filters.private & owner_filter)
 @db_guard
 async def addchnl_cmd(client: Client, message: Message):
@@ -107,12 +115,100 @@ async def fsub_mode_cmd(_, message: Message):
     await message.reply_text(f"ForceSub for <code>{cid}</code> is now: <b>{title}</b>")
 
 
+@Client.on_message(filters.command("joinreq") & filters.private & owner_filter)
+@db_guard
+async def joinreq_cmd(client: Client, message: Message):
+    # /joinreq [channel_id] — list stored ForceSub join requests (Request Mode)
+    cid = None
+    if len(message.command) >= 2:
+        try:
+            cid = int(message.command[1])
+        except ValueError:
+            await message.reply_text("Usage: <code>/joinreq [channel_id]</code>")
+            return
+    docs = await db.get_join_reqs(cid)
+    title = f"for <code>{cid}</code>" if cid else "across all channels"
+    if not docs:
+        await message.reply_text(
+            f"No stored join requests {title}.\n\n"
+            "<b>How join requests work:</b>\n"
+            "• ForceSub channels in <b>Request Mode</b> (<code>/fsub_mode on &lt;id&gt;</code>) hold requests here.\n"
+            "• Requests appear here automatically when someone asks to join.\n"
+            "• Approve one with <code>/approve_joinreq &lt;channel_id&gt; &lt;user_id&gt;</code>\n"
+            "• Decline one with <code>/decline_joinreq &lt;channel_id&gt; &lt;user_id&gt;</code>\n"
+            "• Clear all with <code>/delreq</code> (or <code>/delreq &lt;channel_id&gt;</code>)"
+        )
+        return
+    lines = [f"<b>Join requests ({len(docs)})</b>\n"]
+    for d in docs[:30]:
+        lines.append(f"• <b>User</b> <code>{d['user_id']}</code> — channel <code>{d['channel_id']}</code> — {_fmt_time(d.get('at', 0))}")
+    if len(docs) > 30:
+        lines.append(f"… and {len(docs) - 30} more")
+    lines.append("\nApprove: <code>/approve_joinreq &lt;channel_id&gt; &lt;user_id&gt;</code> · Decline: <code>/decline_joinreq &lt;channel_id&gt; &lt;user_id&gt;</code>")
+    await message.reply_text("\n".join(lines))
+
+
+@Client.on_message(filters.command("approve_joinreq") & filters.private & owner_filter)
+@db_guard
+async def approve_joinreq_cmd(client: Client, message: Message):
+    if len(message.command) < 3:
+        await message.reply_text("Usage: <code>/approve_joinreq &lt;channel_id&gt; &lt;user_id&gt;</code>")
+        return
+    try:
+        cid = int(message.command[1])
+        uid_arg = int(message.command[2])
+    except ValueError:
+        await message.reply_text("Usage: <code>/approve_joinreq &lt;channel_id&gt; &lt;user_id&gt;</code>")
+        return
+    try:
+        await client.approve_chat_join_request(chat_id=cid, user_id=uid_arg)
+        await db.remove_join_req(cid, uid_arg)
+        await message.reply_text(f"✅ Approved join request for user <code>{uid_arg}</code> in <code>{cid}</code>.")
+    except Exception as e:
+        await message.reply_text(f"Failed to approve: <code>{e}</code>")
+
+
+@Client.on_message(filters.command("decline_joinreq") & filters.private & owner_filter)
+@db_guard
+async def decline_joinreq_cmd(client: Client, message: Message):
+    if len(message.command) < 3:
+        await message.reply_text("Usage: <code>/decline_joinreq &lt;channel_id&gt; &lt;user_id&gt;</code>")
+        return
+    try:
+        cid = int(message.command[1])
+        uid_arg = int(message.command[2])
+    except ValueError:
+        await message.reply_text("Usage: <code>/decline_joinreq &lt;channel_id&gt; &lt;user_id&gt;</code>")
+        return
+    try:
+        await client.decline_chat_join_request(chat_id=cid, user_id=uid_arg)
+        await db.remove_join_req(cid, uid_arg)
+        await message.reply_text(f"❌ Declined join request for user <code>{uid_arg}</code> in <code>{cid}</code>.")
+    except Exception as e:
+        await message.reply_text(f"Failed to decline: <code>{e}</code>")
+
+
 @Client.on_message(filters.command("delreq") & filters.private & owner_filter)
 @db_guard
 async def delreq_cmd(_, message: Message):
-    cid = int(message.command[1]) if len(message.command) > 1 else None
+    # For ForceSub channels with "Request Mode", users must approve/request
+    # joining. /delreq clears the stored join requests.
+    if len(message.command) < 2:
+        await message.reply_text(
+            "<b>Clear stored ForceSub join requests</b>\n\n"
+            "Usage: <code>/delreq</code> — clear all stored join requests for every channel\n"
+            "or <code>/delreq &lt;channel_id&gt;</code> — clear only that channel\n\n"
+            "<i>Use this when users got stuck waiting for requests to be approved — "
+            "clearing the stored requests lets them re-request or re-join cleanly.</i>"
+        )
+        return
+    try:
+        cid = int(message.command[1])
+    except ValueError:
+        await message.reply_text("Usage: <code>/delreq</code> · <code>/delreq &lt;channel_id&gt;</code>")
+        return
     await db.clear_join_reqs(cid)
-    await message.reply_text("Cleared stored join requests.")
+    await message.reply_text(f"Cleared stored join requests for <code>{cid}</code>.")
 
 
 @Client.on_chat_join_request()
