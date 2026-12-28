@@ -428,10 +428,19 @@ async def pay_approve_cb(client: Client, query: CallbackQuery):
         )
     except Exception:
         pass
-    await query.message.edit_caption(
-        f"{query.message.caption or ''}\n\n<b>APPROVED ({dur_str})</b> by {query.from_user.first_name}",
-        reply_markup=None,
-    )
+    try:
+        await query.message.edit_caption(
+            f"{query.message.caption or ''}\n\n<b>APPROVED ({dur_str})</b> by {query.from_user.first_name}",
+            reply_markup=None,
+        )
+    except Exception:
+        try:
+            await query.message.edit_text(
+                f"{query.message.caption or ''}\n\n<b>APPROVED ({dur_str})</b> by {query.from_user.first_name}",
+                reply_markup=None,
+            )
+        except Exception:
+            pass
     await query.answer("Premium activated!")
 
 

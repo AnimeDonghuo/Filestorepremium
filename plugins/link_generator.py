@@ -52,9 +52,12 @@ async def _finalize_post(client: Client, message: Message, payload: dict, photo_
         f"<b>Inline Code:</b> <code>@{client.me.username} {code}</code>"
     )
     if pic:
-        await message.reply_photo(pic, caption=caption, reply_markup=kb)
-    else:
-        await message.reply_text(caption, reply_markup=kb)
+        try:
+            await message.reply_photo(pic, caption=caption, reply_markup=kb)
+            return
+        except Exception:
+            pass
+    await message.reply_text(caption, reply_markup=kb)
 
 
 async def _create_auto_post(client: Client, message: Message, db_channel_id: int, msg_ids: list[int], raw_name: str, ep_override: str = ""):

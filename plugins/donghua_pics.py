@@ -49,10 +49,11 @@ async def getpic_cmd(_, message: Message):
         await message.reply_text(f"No saved pic found for <b>{name}</b>.")
         return
     aliases = ", ".join(doc.get("aliases", []))
-    await message.reply_photo(
-        doc["file_id"],
-        caption=f"<b>{doc['title']}</b>\nSlug: <code>{doc['slug']}</code>\nAliases: <code>{aliases}</code>",
-    )
+    cap = f"<b>{doc['title']}</b>\nSlug: <code>{doc['slug']}</code>\nAliases: <code>{aliases}</code>"
+    try:
+        await message.reply_photo(doc["file_id"], caption=cap)
+    except Exception:
+        await message.reply_text(cap)
 
 
 @Client.on_message(filters.command("delpic") & filters.private & admin_filter)

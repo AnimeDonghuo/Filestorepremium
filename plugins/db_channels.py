@@ -42,7 +42,7 @@ async def rm_db_cmd(_, message: Message):
     await db.del_db_channel(cid)
     await message.reply_text(f"Removed DB channel <code>{cid}</code>.")
 
-@Client.on_message(filters.command(["setdb", "set_primary", "primar_db"]) & filters.private & admin_filter)
+@Client.on_message(filters.command(["setdb", "set_primary", "setprimary"]) & filters.private & admin_filter)
 @db_guard
 async def set_db_cmd(_, message: Message):
     if len(message.command) < 2:
