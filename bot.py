@@ -58,7 +58,10 @@ class Bot(Client):
         app in a loop (which is what caused the Telegram 420 FloodWait).
         """
         try:
-            app = create_web_app(lambda: getattr(self.me, "username", None) or "bot")
+            app = create_web_app(
+                lambda: getattr(self.me, "username", None) or "bot",
+                lambda: self,
+            )
             self._web_runner = web.AppRunner(app)
             await self._web_runner.setup()
             site = web.TCPSite(self._web_runner, "0.0.0.0", config.PORT)

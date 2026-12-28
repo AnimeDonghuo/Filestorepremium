@@ -4,9 +4,11 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice, PreCheckoutQuery
 from database import db
 from utils.filters import admin_filter
-from utils.helpers import parse_duration, format_duration, parse_plan_durations
+from utils.helpers import parse_duration, format_duration
 import config
 from utils.guard import db_guard
+from utils.helpers import parse_plan_details
+from utils.qrcode_util import upi_qr_bytes
 
 
 async def _resolve_public_url(file_id: str) -> str | None:
@@ -46,6 +48,17 @@ def _fmt_exp(ts: int) -> str:
 
 
 # ---------- SHOW PLAN (USER) ----------
+def _stored_plan_price(settings: dict, seconds: int) -> int | None:
+    for d in (settings.get("plan_durations") or []):
+        try:
+            if int(d["seconds"]) == seconds:
+                price = d.get("price")
+                return int(price) if price is not None else None
+        except Exception:
+            continue
+    return None
+
+
 def _plan_price(seconds: int) -> tuple[int, int]:
     """Return (inr_price, star_price) for a duration in seconds."""
     defaults = {
@@ -76,7 +89,8 @@ async def show_plan_cb(_, query: CallbackQuery):
     row = []
     for d in durations:
         secs = int(d["seconds"])
-        inr, _ = _plan_price(secs)
+        price = d.get("price")
+        inr = int(price) if price is not None else _plan_price(secs)[0]
         row.append(InlineKeyboardButton(f"{d['label']} — ₹{inr}", callback_data=f"sel_plan:{secs}:{d['label']}"))
         if len(row) == 2:
             rows.append(row)
@@ -98,8 +112,11 @@ async def show_plan_cb(_, query: CallbackQuery):
 async def select_plan_cb(_, query: CallbackQuery):
     secs = int(query.matches[0].group(1))
     label = query.matches[0].group(2)
-    inr, stars = _plan_price(secs)
     settings = await db.get_settings()
+    stored = _stored_plan_price(settings, secs)
+    inr, stars = (stored, None) if stored is not None else _plan_price(secs)
+    if stars is None:
+        stars = _plan_price(secs)[1]
     days = max(1, secs // 86400)
 
     stars_line = f" OR {stars} ⭐️ TG Stars" if settings.get("stars_invoice_enabled") else ""
@@ -134,15 +151,17 @@ async def select_plan_cb(_, query: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^pay_upi:(\d+):(\d+)$"))
 @db_guard
-async def pay_upi_cb(_, query: CallbackQuery):
+async def pay_upi_cb(client: Client, query: CallbackQuery):
     secs = int(query.matches[0].group(1))
     inr = int(query.matches[0].group(2))
     settings = await db.get_settings()
-    upi_id = settings.get("upi_id") or "Not set (scan QR below)"
-    pic = settings.get("plan_pic") or ""
-    text = (
+    upi_id = settings.get("upi_id") or ""
+    label = next((d["label"] for d in (settings.get("plan_durations") or [])
+                  if int(d.get("seconds", 0)) == secs), "plan")
+    caption = (
         f"<b>💳 UPI Payment — ₹{inr} ({format_duration(secs)})</b>\n\n"
-        f"<b>UPI ID:</b> <code>{upi_id}</code>\n\n"
+        f"<b>Plan:</b> {label}\n"
+        f"<b>Amount:</b> ₹{inr} (scan the QR — only this amount is shown)\n\n"
         "1. Pay the amount using any UPI app or scan the QR.\n"
         "2. Tap <b>Send Payment Screenshot</b> below.\n"
         "<i>Note: Verification is manual and may take a little time.</i>"
@@ -151,16 +170,30 @@ async def pay_upi_cb(_, query: CallbackQuery):
         [InlineKeyboardButton("Send Payment Screenshot", callback_data="send_payment_ss")],
         [InlineKeyboardButton("⬅️ Back to Plans", callback_data="show_plan")],
     ])
-    if pic:
-        await query.message.reply_photo(pic, caption=text, reply_markup=kb)
-    else:
-        await query.message.reply_text(text, reply_markup=kb)
+    if upi_id:
+        try:
+            qr_buf = upi_qr_bytes(upi_id, amount=inr, name="VIP Premium", note=f"{label} VIP")
+            await query.message.reply_photo(qr_buf, caption=caption, reply_markup=kb)
+            await query.answer()
+            return
+        except Exception as e:
+            # Fall through to the text path if QR generation fails
+            print("QR generation failed:", e)
+    text = (
+        f"<b>💳 UPI Payment — ₹{inr} ({format_duration(secs)})</b>\n\n"
+        f"<b>Plan:</b> {label}\n"
+        f"<b>UPI ID:</b> <code>{upi_id or 'Not set — contact admin'}</code>\n\n"
+        "1. Pay the amount using any UPI app, or scan the QR below.\n"
+        "2. Tap <b>Send Payment Screenshot</b> below.\n"
+        "<i>Note: Verification is manual and may take a little time.</i>"
+    )
+    await query.message.reply_text(text, reply_markup=kb)
     await query.answer()
 
 
 @Client.on_message(filters.command("setupi") & filters.private & admin_filter)
 @db_guard
-async def setupi_cmd(_, message: Message):
+async def setupi_cmd(client: Client, message: Message):
     if len(message.command) < 2:
         s = await db.get_settings()
         await message.reply_text(
@@ -171,6 +204,20 @@ async def setupi_cmd(_, message: Message):
     upi = message.command[1].strip()
     await db.update_settings(upi_id=upi)
     await message.reply_text(f"UPI ID updated to: <code>{upi}</code>")
+    # If a plan is configured but has no QR image, generate one straight from the UPI ID
+    try:
+        settings = await db.get_settings()
+        if settings.get("plan_msg") and not (settings.get("plan_pic") or "").strip():
+            qr_buf = upi_qr_bytes(upi, amount=None, name="VIP Premium", note="VIP Premium")
+            sent = await message.reply_photo(
+                qr_buf,
+                caption=f"<b>Auto-generated plan QR</b>\n<b>UPI ID:</b> <code>{upi}</code>",
+            )
+            if sent and sent.photo and sent.photo.file_id:
+                await db.update_settings(plan_pic=sent.photo.file_id)
+                await message.reply_text("✅ Plan QR generated from your UPI ID.")
+    except Exception:
+        pass
 
 
 # ---------- NATIVE TELEGRAM STARS PAYMENTS (AUTOMATIC) ----------
@@ -299,45 +346,112 @@ async def successful_star_payment(client: Client, message: Message):
 # ---------- SET PLAN (OWNER) ----------
 @Client.on_message(filters.command("setplan") & filters.private & admin_filter)
 async def setplan_cmd(_, message: Message):
-    _PLAN_SETUP[message.from_user.id] = {"step": "msg"}
+    uid = message.from_user.id
+    _PLAN_SETUP[uid] = {"step": "msg", "plan_msg": "", "durations": None}
     await message.reply_text(
         "<b>Set VIP Plan</b>\n\n"
-        "Step 1: Send the complete plan message (rates, UPI ID, benefits, durations like <code>1d</code>, <code>7d</code>, <code>30d</code>).\n"
-        "The Approve buttons on payment screenshots will automatically match the durations in your message!"
+        "Step 1 of 2: Send the <b>complete plan message</b> — rates/prices, UPI ID, benefits, durations like <code>1d</code>, <code>7d</code>, <code>30d</code>.\n"
+        "I'll analyze it and ask you to confirm — nothing is saved until you do."
     )
+
+
+@Client.on_callback_query(filters.regex(r"^plan_confirm:(yes|edit)$"))
+@db_guard
+async def plan_confirm_cb(client: Client, query: CallbackQuery):
+    uid = query.from_user.id
+    state = _PLAN_SETUP.get(uid)
+    if not state:
+        await query.answer("No pending plan setup. Send /setplan again.", show_alert=True)
+        return
+    choice = query.matches[0].group(1)
+    if choice == "edit":
+        state["step"] = "msg"
+        await query.message.edit_text("✏️ Take your time — send the updated plan message.", reply_markup=None)
+        await query.answer()
+        return
+    # choice == "yes" → analyze, save, then share the QR as the final step
+    parsed = parse_plan_details(state.get("plan_msg", ""))
+    if not parsed:
+        await query.message.edit_text(
+            "⚠️ I couldn't detect any durations (e.g. <code>1d</code>, <code>7d</code>, <code>30d</code>, <code>1mo</code>) in the plan message.\n"
+            "Send /setplan again and use clear durations with prices."
+        )
+        await query.answer("No durations found — nothing saved.", show_alert=True)
+        return
+    state["durations"] = parsed
+    state["step"] = "qr"
+
+    # persist plan message + durations straight away
+    await db.update_settings(plan_msg=state["plan_msg"], plan_durations=parsed)
+    labels = ", ".join(
+        f"{p['label']} — ₹{p['price'] if p['price'] is not None else '?'}" for p in parsed
+    )
+    await query.message.edit_text(
+        f"✅ Plan saved!\nDetected Approve buttons: <b>{labels}</b>\n\n"
+        "Generating the UPI QR…"
+    )
+    await query.answer("Plan saved ✓")
+
+    # ---- FINAL STEP: share the QR (auto-generated from the UPI ID) ----
+    settings = await db.get_settings()
+    upi_id = settings.get("upi_id") or ""
+    if not upi_id:
+        await query.message.reply_text(
+            "<b>UPI ID is not set — can't generate the QR.</b>\n"
+            "Set it with <code>/setupi yourname@upi</code>, then send your own QR photo now and I'll save it."
+        )
+        return
+    try:
+        qr_buf = upi_qr_bytes(upi_id, amount=None, name="VIP Premium", note="VIP Premium")
+        sent = await query.message.reply_photo(
+            qr_buf,
+            caption=f"<b>✅ UPI QR (auto-generated)</b>\n\n<b>UPI ID:</b> <code>{upi_id}</code>\n\n"
+                    f"<i>Only the plan amounts you set are charged. For a specific plan, tap <b>{labels.split(',')[0]}</b> below to get its amount-specific QR.</i>",
+        )
+        if sent and sent.photo and sent.photo.file_id:
+            await db.update_settings(plan_pic=sent.photo.file_id)
+            await query.message.reply_text("QR generated from your UPI ID and saved as the plan QR. 🎉")
+        else:
+            await query.message.reply_text("QR generated — but the file_id couldn't be stored. Send your own QR photo to keep it.")
+    except Exception as e:
+        await query.message.reply_text(f"⚠️ Couldn't generate the QR ({e}). Send your own QR photo now and I'll save it.")
 
 
 @Client.on_message(filters.private & admin_filter & ~filters.command(["cancel", "skip"]), group=4)
 @db_guard
-async def catch_plan_setup(_, message: Message):
+async def catch_plan_setup(client: Client, message: Message):
     uid = message.from_user.id
-    if uid not in _PLAN_SETUP:
+    state = _PLAN_SETUP.get(uid)
+    if not state:
         return
-    state = _PLAN_SETUP[uid]
-    if state["step"] == "msg" and message.text:
-        plan_text = message.text.html if hasattr(message.text, "html") else message.text
-        parsed = parse_plan_durations(message.text)
+    text = message.text or ""
+
+    if state["step"] == "msg":
+        if not text:
+            await message.reply_text("Please send the plan message text (with durations + prices).")
+            return
+        plan_text = text.html if hasattr(text, "html") else str(text)
         state["plan_msg"] = plan_text
-        state["plan_durations"] = parsed or [
-            {"label": "1d", "seconds": 86400},
-            {"label": "7d", "seconds": 7 * 86400},
-            {"label": "30d", "seconds": 30 * 86400},
-        ]
-        state["step"] = "qr"
-        labels = ", ".join(p["label"] for p in state["plan_durations"])
         await message.reply_text(
-            f"Plan message saved!\nDetected Approve buttons: <b>{labels}</b>\n\n"
-            "Step 2: Now send your <b>UPI QR image</b> (or send <code>/skip</code> to keep no/previous image)."
+            f"Here is what you sent:\n<blockquote>{plan_text}</blockquote>\n\nIs that your final plan message?",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ Yes, analyze & save", callback_data="plan_confirm:yes"),
+                InlineKeyboardButton("✏️ Edit", callback_data="plan_confirm:edit"),
+            ]]),
         )
         return
-    if state["step"] == "qr" and message.photo:
-        _PLAN_SETUP.pop(uid)
-        await db.update_settings(
-            plan_msg=state["plan_msg"],
-            plan_pic=message.photo.file_id,
-            plan_durations=state["plan_durations"],
+
+    if state["step"] == "qr":
+        if message.photo:
+            _PLAN_SETUP.pop(uid, None)
+            await db.update_settings(plan_pic=message.photo.file_id)
+            await message.reply_text("QR image saved. <b>Plan fully set!</b> 🎉")
+            return
+        await message.reply_text(
+            "🖼 I'm waiting for your <b>UPI QR photo</b> — send it now to replace the auto-generated one "
+            "(or send <code>/cancel</code> to stop). The plan is already saved ✅"
         )
-        await message.reply_text("Plan message, QR image, and Approve buttons updated successfully!")
+        return
 
 
 # ---------- PAYMENT SCREENSHOT (USER -> OWNER) ----------
@@ -512,11 +626,15 @@ async def catch_reject_reason(client: Client, message: Message):
 @Client.on_message(filters.command("cancel") & filters.private & admin_filter)
 async def cancel_reject_cmd(_, message: Message):
     uid = message.from_user.id
+    if uid in _PLAN_SETUP:
+        _PLAN_SETUP.pop(uid, None)
+        await message.reply_text("Plan setup aborted. Send /setplan to start over.")
+        return
     if uid in _WAITING_REJECT_REASON:
         _WAITING_REJECT_REASON.pop(uid, None)
         await message.reply_text("Rejection aborted.")
     else:
-        await message.reply_text(f"No pending rejection for you.")
+        await message.reply_text("No pending rejection for you.")
 
 
 # ---------- MANUAL PREMIUM COMMANDS ----------

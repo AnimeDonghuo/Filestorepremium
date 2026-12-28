@@ -44,6 +44,14 @@ async def _finalize_post(client: Client, message: Message, payload: dict, photo_
         "title_slug": payload["slug"],
         "post_caption": payload["caption"],
         "post_photo": photo_file_id or payload.get("cover", ""),
+        "aliases": payload.get("aliases") or [],
+        "season": payload.get("season") or "",
+        "ep": payload.get("ep") or "",
+        "quality": payload.get("quality") or "",
+        "latest_season": payload.get("latest_season") or "",
+        "episodes": payload.get("episodes"),
+        "anilist_id": payload.get("anilist_id"),
+        "mal_id": payload.get("mal_id"),
     })
     link = f"https://t.me/{client.me.username}?start={code}"
     kb = InlineKeyboardMarkup([
@@ -89,6 +97,7 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
     powered_by = await _channel_powered_by(client, db_channel_id)
 
     info = await fetch_anime_info(base_name)
+    latest_season = info.get("latest_season") if info else ""   # 'Season 7'
     if info:
         title = info["title"]
         title_slug = slugify(title)
@@ -111,6 +120,12 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
         anilist_id = None
         mal_id = None
 
+    # Metadata: filename season wins; otherwise the latest season from the API
+    # (e.g. a full-series release post shows 'S7' / 'Season 7', not nothing).
+    season_meta = season or latest_season
+    if season_meta.startswith("Season "):
+        season_meta = f"S{int(season_meta.split()[-1])}"
+
     payload = {
         "db_channel_id": db_channel_id,
         "msg_ids": msg_ids,
@@ -121,9 +136,11 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
         "cover": cover,
         "anilist_id": anilist_id,
         "mal_id": mal_id,
-        "season": season,
+        "season": season_meta,
         "ep": ep,
         "quality": quality,
+        "latest_season": latest_season,
+        "episodes": info.get("episodes") if info else None,
     }
 
     if extra_line:

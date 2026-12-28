@@ -225,16 +225,21 @@ class Database:
         self._fsub_cache_at = now
         return list(res)
 
+    async def set_fsub_mode(self, channel_id: int, request_mode: bool) -> Optional[bool]:
+        doc = await self.fsub.find_one({"channel_id": channel_id})
+        if not doc:
+            return None
+        await self.fsub.update_one(
+            {"channel_id": channel_id}, {"$set": {"request_mode": request_mode}}
+        )
+        self._fsub_cache = None
+        return request_mode
+
     async def toggle_fsub_mode(self, channel_id: int) -> Optional[bool]:
         doc = await self.fsub.find_one({"channel_id": channel_id})
         if not doc:
             return None
-        new_mode = not doc.get("request_mode", False)
-        await self.fsub.update_one(
-            {"channel_id": channel_id}, {"$set": {"request_mode": new_mode}}
-        )
-        self._fsub_cache = None
-        return new_mode
+        return await self.set_fsub_mode(channel_id, not doc.get("request_mode", False))
 
     async def add_join_req(self, channel_id: int, user_id: int):
         await self.join_reqs.update_one(

@@ -2,6 +2,7 @@ import time
 from aiohttp import web
 from database import db
 from utils.helpers import shorten_url
+from utils.api_post import create_and_link
 import config
 
 
@@ -197,7 +198,7 @@ def _mini_app_page(title: str, body: str) -> web.Response:
     return web.Response(text=html, content_type="text/html")
 
 
-def create_web_app(bot_username_getter) -> web.Application:
+def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Application:
     app = web.Application()
 
     async def health(_request: web.Request):
@@ -287,11 +288,20 @@ def create_web_app(bot_username_getter) -> web.Application:
 
         next_step = step + 1
         last = next_step >= total_ads
+
+        # Record when this ad page was served (+ IP/UA) so /cb/ads can enforce
+        # the user actually stayed here for the wait time.
+        ip = _client_ip(request)
+        ua = request.headers.get("User-Agent", "")
+        await db.update_verify_session(
+            token, ad_shown_at=int(time.time()), ad_ip=ip, ad_ua=ua, ad_step=step,
+        )
+
         body = (
             f"<div class='badge'>Ad {next_step} of {total_ads}</div>"
             f"<h1>Watch Sponsor Ad #{next_step}</h1>"
-            "<p>Tap <b>Open Ad</b>. The sponsor page opens automatically — keep it open for a few seconds, "
-            "then the continue button appears.</p>"
+            "<p>Tap <b>Open Ad</b>. Keep this page open <b>and</b> the sponsor page open — the button only appears "
+            "after the timer finishes. Do NOT close the tab in between.</p>"
             f"<button class='btn' type='button' onclick=\"openAd()\">Open Ad</button>"
             f"<div id='timer' style='margin-top:14px;color:#93c5fd'></div>"
             f"<form method='post' action='/cb/ads/{token}' style='margin-top:12px'>"
@@ -322,6 +332,29 @@ def create_web_app(bot_username_getter) -> web.Application:
             return _html_page("Invalid Link", "<h1 class='err'>Invalid or expired session.</h1>")
         settings = await db.get_settings()
         total_ads = int(settings.get("ads_count", 2) or 2)
+        wait_secs = int(settings.get("ads_seconds", 8) or 8)
+
+        ip = _client_ip(request)
+        ua = request.headers.get("User-Agent", "")
+        shown_at = sess.get("ad_shown_at", 0)
+        elapsed = int(time.time()) - shown_at
+
+        # Anti-bypass: the user must have actually stayed on the ad page for
+        # the whole wait time (same IP + UA, same session) before we can move on.
+        if not shown_at or ip != sess.get("ad_ip") or ua != sess.get("ad_ua"):
+            return _html_page(
+                "Bypass Detected",
+                "<h1 class='err'>Nice Try!</h1>"
+                "<p><b>Don't try to be smart!</b> Please stay on the ad page until the timer finishes.</p>",
+            )
+        if elapsed < wait_secs:
+            return _html_page(
+                "Too Fast",
+                "<h1 class='err'>Wait For The Timer</h1>"
+                f"<p>You must stay on the ad page for <b>{wait_secs}s</b> before continuing ({elapsed}s elapsed).</p>"
+                "<p><i>Note: Monetag might not accept click-and-come-back flows — please just wait.</i></p>",
+            )
+
         new_step = min(total_ads, sess.get("ad_step", 0) + 1)
         verified = new_step >= total_ads
         first_verify = verified and not sess.get("verified")
@@ -329,6 +362,53 @@ def create_web_app(bot_username_getter) -> web.Application:
         if first_verify and sess.get("post_code"):
             await db.inc_verify_count(sess["post_code"])
         raise web.HTTPFound(f"/go/ads/{token}")
+
+    # ---------- AUTO-POST API (external site integration) ----------
+
+    async def api_post(request: web.Request):
+        """Auto-post API — download the URL, create the post (name/season/ep/quality), link it.
+
+        Auth: the caller must send ``Authorization: Bearer <API_POST_TOKEN>``.
+        The endpoint refuses to serve when no token is configured — that
+        would otherwise let anyone upload files to the store.
+        """
+        token_expected = getattr(config, "API_POST_TOKEN", "")
+        if not token_expected:
+            return web.json_response(
+                {"error": "API disabled: set API_POST_TOKEN in the environment and restart the bot"},
+                status=503,
+            )
+        auth = request.headers.get("Authorization", "")
+        if auth != f"Bearer {token_expected}":
+            return web.json_response({"error": "unauthorized"}, status=401)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        url = (body.get("url") or "").strip()
+        if not url:
+            return web.json_response({"error": "url required"}, status=400)
+
+        client = bot_client_getter() if bot_client_getter else None
+        if client is None or not getattr(client, "me", None):
+            return web.json_response({"error": "bot not ready yet"}, status=503)
+
+        job = {
+            "url": url,
+            "title": (body.get("title") or "").strip(),
+            "season": (body.get("season") or "").strip(),
+            "ep": (body.get("ep") or body.get("episode") or "").strip(),
+            "quality": (body.get("quality") or "").strip(),
+            "caption": (body.get("caption") or "").strip(),
+            "type": (body.get("type") or "").strip(),
+        }
+        try:
+            result = await create_and_link(client, job)
+        except Exception as e:
+            return web.json_response({"error": f"server error: {e}"}, status=500)
+        if result.get("status") != "ok":
+            return web.json_response({"error": result.get("error", "failed")}, status=400)
+        return web.json_response(result)
 
     # ---------- MINI APP ----------
 
@@ -400,4 +480,5 @@ def create_web_app(bot_username_getter) -> web.Application:
     app.router.add_get("/cb/short/{token}", cb_short)
     app.router.add_get("/go/ads/{token}", go_ads)
     app.router.add_post("/cb/ads/{token}", cb_ads)
+    app.router.add_post("/api/post", api_post)
     return app

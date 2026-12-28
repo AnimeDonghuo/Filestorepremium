@@ -162,6 +162,52 @@ def parse_plan_durations(plan_msg: str) -> list[dict]:
     return found[:6]
 
 
+def parse_plan_details(plan_msg: str) -> list[dict]:
+    """Extract durations AND prices from a plan message.
+
+    Returns [{label: '1d', seconds: 86400, price: 14.0|None}, ...].
+    Price is the closest ₹ amount to the duration mention (within ~200 chars),
+    or None when not stated.
+    """
+    found = []
+    seen = set()
+    dur_pattern = re.compile(
+        r"\b(\d+)\s*(day|days|d|week|weeks|w|month|months|year|years|y|hour|hours|h)\b",
+        re.I,
+    )
+    prices = [(m.start(), float(m.group(1))) for m in re.finditer(r"(?:₹|rs\.?|inr|rupees)\s*(\d+(?:\.\d{1,2})?)", plan_msg, re.I)]
+
+    def nearest_price(pos: int):
+        after = [(abs(p_pos - pos), p_val) for p_pos, p_val in prices if p_pos > pos]
+        if after:
+            return min(after)[1]
+        before = [(abs(p_pos - pos), p_val) for p_pos, p_val in prices if p_pos <= pos]
+        if before:
+            return min(before)[1]
+        return None
+
+    for m in dur_pattern.finditer(plan_msg):
+        num = int(m.group(1))
+        raw_u = m.group(2).lower()
+        if raw_u.startswith("d"):
+            sec = num * 86400; label = f"{num}d"
+        elif raw_u.startswith("w"):
+            sec = num * 7 * 86400; label = f"{num}w"
+        elif raw_u.startswith("mo"):
+            sec = num * 30 * 86400; label = f"{num}mo"
+        elif raw_u.startswith("y"):
+            sec = num * 365 * 86400; label = f"{num}y"
+        elif raw_u.startswith("h"):
+            sec = num * 3600; label = f"{num}h"
+        else:
+            continue
+        if sec in seen or sec <= 0:
+            continue
+        seen.add(sec)
+        found.append({"label": label, "seconds": sec, "price": nearest_price(m.start())})
+    return found[:6]
+
+
 def sign_token(user_id: int, post_code: str, mode: str) -> str:
     nonce = secrets.token_hex(6)
     raw = f"{user_id}:{post_code}:{mode}:{nonce}"

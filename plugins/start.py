@@ -16,9 +16,8 @@ _PAGE_SIZE = 5
 def _start_text(user, is_owner: bool) -> str:
     greeting = "👑 Welcome back, <b>Owner</b>" if is_owner else f"✨ Welcome, {user.mention}"
     body = (
-        f"<b>━━━━━━━━━━━━━━━━━━━</b>\n"
-        f"<b>✨ FILE STORE PREMIUM</b>\n"
-        f"<b>━━━━━━━━━━━━━━━━━━━</b>\n\n"
+        f"✨ <b>FILE STORE PREMIUM</b>\n"
+        "────────────────────\n\n"
         f"{greeting}\n\n"
         "<b>Your permanent donghua & anime file store.</b>\n"
         "Files never expire on your side — tap any link from our channel "

@@ -36,6 +36,10 @@ SECRET_KEY = os.environ.get("SECRET_KEY", "") or secrets.token_hex(32)
 # Mini App (Telegram Web App) served by the web server — opens the catalogue UI.
 MINI_APP_URL = os.environ.get("MINI_APP_URL", "").strip() or f"{BASE_URL}/app"
 
+# Optional bearer token for the /api/post endpoint (external site integration).
+# When set, requests must send:  Authorization: Bearer <API_POST_TOKEN>
+API_POST_TOKEN = os.environ.get("API_POST_TOKEN", "").strip()
+
 WORKERS = int(os.environ.get("WORKERS", "4"))
 MIN_SHORTENER_SECONDS = int(os.environ.get("MIN_SHORTENER_SECONDS", "10"))
 FREE_AFTER_HOURS = float(os.environ.get("FREE_AFTER_HOURS", "3"))
