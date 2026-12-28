@@ -78,6 +78,7 @@ class Database:
             "plan_enabled": True,
             "plan_msg": config.DEFAULT_PLAN_MSG,
             "plan_pic": "",
+            "upi_id": "",
             "plan_durations": [
                 {"label": "7 Days", "seconds": 7 * 86400},
                 {"label": "30 Days", "seconds": 30 * 86400},

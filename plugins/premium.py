@@ -18,15 +18,43 @@ def _fmt_exp(ts: int) -> str:
 
 
 # ---------- SHOW PLAN (USER) ----------
+def _plan_price(seconds: int) -> tuple[int, int]:
+    """Return (inr_price, star_price) for a duration in seconds."""
+    defaults = {
+        30 * 86400: (50, 50),
+        90 * 86400: (125, 125),
+        180 * 86400: (250, 250),
+        365 * 86400: (500, 500),
+    }
+    if seconds in defaults:
+        return defaults[seconds]
+    est = max(10, round(seconds / 86400 * 2))
+    return est, est
+
+
 @Client.on_callback_query(filters.regex("^show_plan$"))
 async def show_plan_cb(_, query: CallbackQuery):
     settings = await db.get_settings()
     msg = settings.get("plan_msg") or config.DEFAULT_PLAN_MSG
     pic = settings.get("plan_pic") or ""
+    durations = settings.get("plan_durations") or [
+        {"label": "1mo", "seconds": 30 * 86400},
+        {"label": "3mo", "seconds": 90 * 86400},
+        {"label": "6mo", "seconds": 180 * 86400},
+        {"label": "1y", "seconds": 365 * 86400},
+    ]
     rows = []
-    if settings.get("stars_invoice_enabled"):
-        rows.append([InlineKeyboardButton("Pay with TG Stars (Instant)", callback_data="stars_menu")])
-    rows.append([InlineKeyboardButton("Send Payment Screenshot (UPI / Stars)", callback_data="send_payment_ss")])
+    row = []
+    for d in durations:
+        secs = int(d["seconds"])
+        inr, _ = _plan_price(secs)
+        row.append(InlineKeyboardButton(f"{d['label']} — ₹{inr}", callback_data=f"sel_plan:{secs}:{d['label']}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([InlineKeyboardButton("Send Payment Screenshot", callback_data="send_payment_ss")])
     rows.append([InlineKeyboardButton("Close", callback_data="close_msg")])
     kb = InlineKeyboardMarkup(rows)
     if pic:
@@ -34,6 +62,83 @@ async def show_plan_cb(_, query: CallbackQuery):
     else:
         await query.message.reply_text(msg, reply_markup=kb)
     await query.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^sel_plan:(\d+):(.+)$"))
+async def select_plan_cb(_, query: CallbackQuery):
+    secs = int(query.matches[0].group(1))
+    label = query.matches[0].group(2)
+    inr, stars = _plan_price(secs)
+    settings = await db.get_settings()
+    days = max(1, secs // 86400)
+
+    stars_line = f" OR {stars} ⭐️ TG Stars" if settings.get("stars_invoice_enabled") else ""
+    text = (
+        f"<b>📦 Selected Plan: {label} Premium</b>\n\n"
+        f"<b>⏰ Duration:</b> {days} Days\n"
+        f"<b>💰 Pricing:</b> ₹{inr} (UPI){stars_line}\n\n"
+        "<b>✨ Premium Benefits:</b>\n"
+        "• Instant direct file downloads\n"
+        "• Zero ads and zero shortlink verification\n"
+        "• Early access to newly uploaded episodes\n"
+        "• Stackable with existing active subscriptions\n\n"
+        "<b>Choose your payment method below: 👇</b>"
+    )
+    rows = [[InlineKeyboardButton(f"💳 Pay with UPI (₹{inr})", callback_data=f"pay_upi:{secs}:{inr}")]]
+    if settings.get("stars_invoice_enabled"):
+        rows.append([InlineKeyboardButton(f"⭐️ Pay with TG Stars ({stars} ⭐️)", callback_data=f"buy_star:{secs}:{stars}")])
+    rows.append([
+        InlineKeyboardButton("⬅️ Back to Plans", callback_data="show_plan"),
+        InlineKeyboardButton("❌ Close", callback_data="close_msg"),
+    ])
+    kb = InlineKeyboardMarkup(rows)
+    try:
+        if query.message.photo:
+            await query.message.edit_caption(text, reply_markup=kb)
+        else:
+            await query.message.edit_text(text, reply_markup=kb)
+    except Exception:
+        await query.message.reply_text(text, reply_markup=kb)
+    await query.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^pay_upi:(\d+):(\d+)$"))
+async def pay_upi_cb(_, query: CallbackQuery):
+    secs = int(query.matches[0].group(1))
+    inr = int(query.matches[0].group(2))
+    settings = await db.get_settings()
+    upi_id = settings.get("upi_id") or "Not set (scan QR below)"
+    pic = settings.get("plan_pic") or ""
+    text = (
+        f"<b>💳 UPI Payment — ₹{inr} ({format_duration(secs)})</b>\n\n"
+        f"<b>UPI ID:</b> <code>{upi_id}</code>\n\n"
+        "1. Pay the amount using any UPI app or scan the QR.\n"
+        "2. Tap <b>Send Payment Screenshot</b> below.\n"
+        "<i>Note: Verification is manual and may take a little time.</i>"
+    )
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("Send Payment Screenshot", callback_data="send_payment_ss")],
+        [InlineKeyboardButton("⬅️ Back to Plans", callback_data="show_plan")],
+    ])
+    if pic:
+        await query.message.reply_photo(pic, caption=text, reply_markup=kb)
+    else:
+        await query.message.reply_text(text, reply_markup=kb)
+    await query.answer()
+
+
+@Client.on_message(filters.command("setupi") & filters.private & admin_filter)
+async def setupi_cmd(_, message: Message):
+    if len(message.command) < 2:
+        s = await db.get_settings()
+        await message.reply_text(
+            f"Current UPI ID: <code>{s.get('upi_id') or 'Not set'}</code>\n"
+            "Usage: <code>/setupi yourname@upi</code>"
+        )
+        return
+    upi = message.command[1].strip()
+    await db.update_settings(upi_id=upi)
+    await message.reply_text(f"UPI ID updated to: <code>{upi}</code>")
 
 
 # ---------- NATIVE TELEGRAM STARS PAYMENTS (AUTOMATIC) ----------

@@ -32,6 +32,7 @@ ADMIN_COMMANDS = USER_COMMANDS + [
     BotCommand("aliases", "View aliases for a donghua"),
     BotCommand("delalias", "Remove an alias"),
     BotCommand("setplan", "Set VIP plan text & UPI QR"),
+    BotCommand("setupi", "Add/change UPI ID"),
     BotCommand("addpremium", "Add VIP to a user"),
     BotCommand("delpremium", "Remove VIP from a user"),
     BotCommand("premiumusers", "List active VIP users"),
