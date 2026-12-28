@@ -7,6 +7,26 @@ import config
 from database import db
 from web import create_web_app
 
+def _dns_probe_line() -> str:
+    """One-line DNS diagnostic for the Atlas cluster (read-only).
+
+    Koyeb documented (April 2023) an incident where SRV/DNS resolution of Atlas
+    hostnames silently failed on their platform while the URI still worked on
+    localhost. Logging SRV answers at startup makes it possible to tell
+    "DNS problem" apart from "Atlas/network problem" from the instance logs.
+    """
+    try:
+        from urllib.parse import urlsplit
+        import dns.resolver
+        host = urlsplit(config.DB_URI).hostname
+        if not host:
+            return "skipped (no host parsed from DB_URI)"
+        answers = dns.resolver.resolve(f"_mongodb._tcp.{host}", "SRV", lifetime=5)
+        names = sorted({str(r.target).rstrip(".") for r in answers})
+        return f"SRV ok ({len(names)} hosts): {', '.join(names[:3])}"
+    except Exception as e:
+        return f"SRV FAILED: {type(e).__name__}: {e}"
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
@@ -62,6 +82,7 @@ class Bot(Client):
         if db is None:
             log.error("DB_URI is not set in environment variables — database features unavailable.")
         else:
+            log.info("DNS probe: %s", _dns_probe_line())
             try:
                 await db.init_indexes()
                 log.info("MongoDB indexes ready")
