@@ -123,9 +123,10 @@ class Database:
             "plan_pic": "",
             "upi_id": "",
             "plan_durations": [
-                {"label": "7 Days", "seconds": 7 * 86400},
-                {"label": "30 Days", "seconds": 30 * 86400},
-                {"label": "90 Days", "seconds": 90 * 86400},
+                {"label": "1 Month", "seconds": 30 * 86400, "price": 50},
+                {"label": "3 Months", "seconds": 90 * 86400, "price": 125},
+                {"label": "6 Months", "seconds": 180 * 86400, "price": 250},
+                {"label": "1 Year", "seconds": 365 * 86400, "price": 500},
             ],
             "free_after_hours": config.FREE_AFTER_HOURS,
             "relock_after_days": config.RELOCK_AFTER_DAYS,

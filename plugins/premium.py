@@ -1,3 +1,4 @@
+import logging
 import time
 from datetime import datetime, timezone
 from pyrogram import Client, filters
@@ -9,6 +10,8 @@ import config
 from utils.guard import db_guard
 from utils.helpers import parse_plan_details
 from utils.qrcode_util import upi_qr_bytes
+
+log = logging.getLogger(__name__)
 
 
 async def _resolve_public_url(file_id: str) -> str | None:
@@ -33,8 +36,8 @@ async def _resolve_public_url(file_id: str) -> str | None:
                 data = await resp.json()
                 if data.get("ok") and data.get("result") and data["result"].get("file_path"):
                     return f"https://api.telegram.org/file/bot{config.TG_BOT_TOKEN}/{data['result']['file_path']}"
-    except Exception:
-        pass
+    except Exception as e:
+        log.warning("_resolve_public_url failed for file_id: %s", e)
     return None
 
 _PLAN_SETUP: dict[int, dict] = {}
@@ -80,10 +83,10 @@ async def show_plan_cb(_, query: CallbackQuery):
     msg = settings.get("plan_msg") or config.DEFAULT_PLAN_MSG
     pic = settings.get("plan_pic") or ""
     durations = settings.get("plan_durations") or [
-        {"label": "1mo", "seconds": 30 * 86400},
-        {"label": "3mo", "seconds": 90 * 86400},
-        {"label": "6mo", "seconds": 180 * 86400},
-        {"label": "1y", "seconds": 365 * 86400},
+        {"label": "1 Month", "seconds": 30 * 86400, "price": 50},
+        {"label": "3 Months", "seconds": 90 * 86400, "price": 125},
+        {"label": "6 Months", "seconds": 180 * 86400, "price": 250},
+        {"label": "1 Year", "seconds": 365 * 86400, "price": 500},
     ]
     rows = []
     row = []
@@ -100,6 +103,26 @@ async def show_plan_cb(_, query: CallbackQuery):
     rows.append([InlineKeyboardButton("Send Payment Screenshot", callback_data="send_payment_ss")])
     rows.append([InlineKeyboardButton("Close", callback_data="close_msg")])
     kb = InlineKeyboardMarkup(rows)
+
+    # Auto-generate the plan QR if none is stored (needs a UPI ID). Saved to
+    # settings so the next plan post is instant.
+    qr_buf = None
+    if not pic:
+        upi_id = settings.get("upi_id") or ""
+        if upi_id:
+            try:
+                qr_buf = upi_qr_bytes(upi_id, amount=None, name="VIP Premium", note="VIP Premium")
+            except Exception:
+                qr_buf = None
+    if qr_buf is not None:
+        try:
+            sent = await query.message.reply_photo(qr_buf, caption=msg, reply_markup=kb)
+            if sent and sent.photo and sent.photo.file_id:
+                await db.update_settings(plan_pic=sent.photo.file_id)
+            await query.answer()
+            return
+        except Exception:
+            pass  # fall through to the text path
     if pic:
         await query.message.reply_photo(pic, caption=msg, reply_markup=kb)
     else:
@@ -266,9 +289,21 @@ async def buy_star_cb(client: Client, query: CallbackQuery):
     dur_label = format_duration(secs)
     settings = await db.get_settings()
     # Resolve the plan picture (stored as a Telegram file_id) to a public URL
-    # so the Stars invoice looks exactly like the plan post.
-    photo_url = None
+    # so the Stars invoice looks exactly like the plan post. Auto-generate the
+    # QR from the UPI ID when the stored plan pic is missing.
     pic = settings.get("plan_pic") or ""
+    if not pic:
+        upi_id = settings.get("upi_id") or ""
+        if upi_id:
+            try:
+                qr_buf = upi_qr_bytes(upi_id, amount=None, name="VIP Premium", note="VIP Premium")
+                sent = await query.message.reply_photo(qr_buf)
+                pic = sent.photo.file_id if sent and sent.photo else ""
+                if pic:
+                    await db.update_settings(plan_pic=pic)
+            except Exception:
+                pic = ""
+    photo_url = None
     if pic:
         photo_url = await _resolve_public_url(pic)
     desc = (
@@ -481,8 +516,10 @@ async def receive_payment_ss(client: Client, message: Message):
 
     settings = await db.get_settings()
     durations = settings.get("plan_durations") or [
-        {"label": "7d", "seconds": 7 * 86400},
-        {"label": "30d", "seconds": 30 * 86400},
+        {"label": "1 Month", "seconds": 30 * 86400},
+        {"label": "3 Months", "seconds": 90 * 86400},
+        {"label": "6 Months", "seconds": 180 * 86400},
+        {"label": "1 Year", "seconds": 365 * 86400},
     ]
     rows = []
     row = []
