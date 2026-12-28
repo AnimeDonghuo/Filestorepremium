@@ -37,6 +37,7 @@ ADMIN_COMMANDS = USER_COMMANDS + [
     BotCommand("premiumusers", "List active VIP users"),
     BotCommand("genpre", "Generate VIP redeem codes"),
     BotCommand("settings", "Open bot settings panel"),
+    BotCommand("startpic", "Add/manage rotating start pics"),
     BotCommand("shortner", "Configure URL shortener"),
     BotCommand("setads", "Configure Watch Ads URL"),
     BotCommand("dlt_time", "Set auto-delete timer"),

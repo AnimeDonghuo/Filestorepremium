@@ -63,6 +63,7 @@ class Database:
             "button_url": "",
             "start_msg": config.DEFAULT_START_MSG,
             "start_pic": "",
+            "start_pics": [],
             "fsub_msg": config.DEFAULT_FSUB_MSG,
             "fsub_pic": "",
             "about_msg": config.DEFAULT_ABOUT_MSG,

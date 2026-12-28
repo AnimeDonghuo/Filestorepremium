@@ -1,4 +1,5 @@
 import asyncio
+import random
 import time
 from pyrogram import Client, filters
 from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
@@ -147,7 +148,8 @@ async def start_cmd(client: Client, message: Message):
              InlineKeyboardButton("VIP Plans", callback_data="show_plan")],
             [InlineKeyboardButton("About", callback_data="about_bot")],
         ])
-        pic = settings.get("start_pic") or ""
+        pics = settings.get("start_pics") or []
+        pic = random.choice(pics) if pics else (settings.get("start_pic") or "")
         if pic:
             await message.reply_photo(pic, caption=text, reply_markup=kb)
         else:

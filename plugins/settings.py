@@ -93,6 +93,35 @@ async def dlt_time_cmd(_, message: Message):
     await message.reply_text(f"Auto-delete timer set to <b>{format_duration(secs)}</b>.")
 
 
+@Client.on_message(filters.command("startpic") & filters.private & admin_filter)
+async def startpic_cmd(_, message: Message):
+    arg = message.command[1].lower() if len(message.command) > 1 else ""
+    s = await db.get_settings()
+    pics = list(s.get("start_pics") or [])
+
+    if arg == "clear":
+        await db.update_settings(start_pics=[], start_pic="")
+        await message.reply_text("Cleared all start pictures.")
+        return
+    if arg == "list":
+        await message.reply_text(f"Total rotating start pics saved: <b>{len(pics)}</b>")
+        return
+    if message.reply_to_message and message.reply_to_message.photo:
+        fid = message.reply_to_message.photo.file_id
+        if fid not in pics:
+            pics.append(fid)
+        await db.update_settings(start_pics=pics)
+        await message.reply_text(f"Added start pic! Total rotating pics: <b>{len(pics)}</b>")
+        return
+    await message.reply_text(
+        "<b>Rotating Start Pics</b>\n\n"
+        "• Reply to a photo with <code>/startpic</code> to add it\n"
+        "• <code>/startpic list</code> — count saved pics\n"
+        "• <code>/startpic clear</code> — remove all pics\n\n"
+        f"Currently saved: <b>{len(pics)}</b>"
+    )
+
+
 @Client.on_message(filters.command("check_dlt_time") & filters.private & admin_filter)
 async def check_dlt_time_cmd(_, message: Message):
     s = await db.get_settings()
