@@ -39,9 +39,17 @@ async def _finalize_post(client: Client, message: Message, payload: dict, photo_
         "post_photo": photo_file_id or payload.get("cover", ""),
     })
     link = f"https://t.me/{client.me.username}?start={code}"
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton("Download / Watch", url=link)]])
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("Download / Watch", url=link)],
+        [InlineKeyboardButton("Post to All Channels", callback_data=f"post_all:{code}"),
+         InlineKeyboardButton("Share Inline", switch_inline_query=code)],
+    ])
     pic = photo_file_id or payload.get("cover", "")
-    caption = f"{payload['caption']}\n\n<b>Link:</b> <code>{link}</code>"
+    caption = (
+        f"{payload['caption']}\n\n"
+        f"<b>Link:</b> <code>{link}</code>\n"
+        f"<b>Inline Code:</b> <code>@{client.me.username} {code}</code>"
+    )
     if pic:
         await message.reply_photo(pic, caption=caption, reply_markup=kb)
     else:

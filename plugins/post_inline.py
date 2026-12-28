@@ -1,0 +1,131 @@
+from pyrogram import Client, filters
+from pyrogram.types import (
+    Message,
+    CallbackQuery,
+    InlineQuery,
+    InlineQueryResultArticle,
+    InlineQueryResultCachedPhoto,
+    InputTextMessageContent,
+    InlineKeyboardMarkup,
+    InlineKeyboardButton,
+)
+from database import db
+from utils.filters import admin_filter
+
+
+@Client.on_message(filters.command(["setpostchnl", "addpostchnl"]) & filters.private & admin_filter)
+async def set_post_chnl_cmd(client: Client, message: Message):
+    if len(message.command) < 2:
+        await message.reply_text("Usage: <code>/setpostchnl -1001234567890</code>")
+        return
+    try:
+        cid = int(message.command[1])
+        chat = await client.get_chat(cid)
+        title = chat.title or str(cid)
+    except Exception as e:
+        await message.reply_text(f"Failed to access channel: <code>{e}</code>")
+        return
+    await db.add_post_channel(cid, title=title)
+    await message.reply_text(f"Added post channel: <b>{title}</b> (<code>{cid}</code>)")
+
+
+@Client.on_message(filters.command("delpostchnl") & filters.private & admin_filter)
+async def del_post_chnl_cmd(_, message: Message):
+    if len(message.command) < 2:
+        await message.reply_text("Usage: <code>/delpostchnl -1001234567890</code>")
+        return
+    cid = int(message.command[1])
+    await db.del_post_channel(cid)
+    await message.reply_text(f"Removed post channel <code>{cid}</code>.")
+
+
+@Client.on_message(filters.command("listpostchnl") & filters.private & admin_filter)
+async def list_post_chnl_cmd(_, message: Message):
+    chs = await db.get_post_channels()
+    if not chs:
+        await message.reply_text("No post channels configured. Add one with <code>/setpostchnl -100...</code>")
+        return
+    lines = ["<b>Post Channels:</b>\n"]
+    for c in chs:
+        lines.append(f"• <b>{c.get('title') or 'Channel'}</b> (<code>{c['channel_id']}</code>)")
+    await message.reply_text("\n".join(lines))
+
+
+@Client.on_callback_query(filters.regex(r"^post_all:(.+)$"))
+async def post_all_cb(client: Client, query: CallbackQuery):
+    if not await db.is_admin(query.from_user.id):
+        await query.answer("Admin only.", show_alert=True)
+        return
+    code = query.matches[0].group(1)
+    post = await db.get_post(code)
+    if not post:
+        await query.answer("Post not found.", show_alert=True)
+        return
+    channels = await db.get_post_channels()
+    if not channels:
+        await query.answer("No post channels set! Use /setpostchnl first.", show_alert=True)
+        return
+
+    link = f"https://t.me/{client.me.username}?start={code}"
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("Download / Watch", url=link)]])
+    cap = post.get("post_caption") or f"<b>{post.get('title', 'Release')}</b>"
+    pic = post.get("post_photo") or ""
+
+    ok = fail = 0
+    for ch in channels:
+        try:
+            if pic:
+                await client.send_photo(ch["channel_id"], pic, caption=cap, reply_markup=kb)
+            else:
+                await client.send_message(ch["channel_id"], cap, reply_markup=kb)
+            ok += 1
+        except Exception:
+            fail += 1
+    await query.answer(f"Posted to {ok} channel(s)" + (f", {fail} failed" if fail else ""), show_alert=True)
+
+
+@Client.on_inline_query()
+async def inline_post_query(client: Client, query: InlineQuery):
+    q = (query.query or "").strip()
+    results = []
+
+    # Exact post code lookup (like @PostBot 698e9f408f9e7)
+    posts = []
+    if q:
+        exact = await db.get_post(q)
+        if exact:
+            posts = [exact]
+        else:
+            posts = await db.search_posts(q, limit=10)
+    else:
+        posts = [p async for p in db.posts.find({}).sort("uploaded_at", -1).limit(10)]
+
+    for p in posts:
+        code = p["code"]
+        title = p.get("title", "Release")
+        cap = p.get("post_caption") or f"<b>{title}</b>"
+        link = f"https://t.me/{client.me.username}?start={code}"
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("Download / Watch", url=link)]])
+        pic = p.get("post_photo") or ""
+
+        if pic and not pic.startswith("http"):
+            results.append(
+                InlineQueryResultCachedPhoto(
+                    photo_file_id=pic,
+                    title=title,
+                    description=f"Code: {code}",
+                    caption=cap,
+                    reply_markup=kb,
+                )
+            )
+        else:
+            results.append(
+                InlineQueryResultArticle(
+                    title=title,
+                    description=f"Code: {code}",
+                    input_message_content=InputTextMessageContent(cap),
+                    reply_markup=kb,
+                )
+            )
+
+    await query.answer(results, cache_time=5, is_personal=False)

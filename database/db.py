@@ -16,6 +16,7 @@ class Database:
         self.fsub = self.db["fsub_channels"]
         self.join_reqs = self.db["join_requests"]
         self.db_channels = self.db["db_channels"]
+        self.post_channels = self.db["post_channels"]
         self.posts = self.db["posts"]
         self.pics = self.db["donghua_pics"]
         self.premium = self.db["premium_users"]
@@ -224,6 +225,20 @@ class Database:
             return doc["channel_id"]
         doc = await self.db_channels.find_one({})
         return doc["channel_id"] if doc else config.CHANNEL_ID
+
+    # ---------- POST CHANNELS ----------
+    async def add_post_channel(self, channel_id: int, title: str = ""):
+        await self.post_channels.update_one(
+            {"channel_id": channel_id},
+            {"$set": {"channel_id": channel_id, "title": title}},
+            upsert=True,
+        )
+
+    async def del_post_channel(self, channel_id: int):
+        await self.post_channels.delete_one({"channel_id": channel_id})
+
+    async def get_post_channels(self) -> list[dict]:
+        return [c async for c in self.post_channels.find({})]
 
     # ---------- POSTS ----------
     async def save_post(self, data: dict) -> str:
