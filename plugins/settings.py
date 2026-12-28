@@ -3,6 +3,7 @@ from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineK
 from database import db
 from utils.filters import admin_filter
 from utils.helpers import parse_duration, format_duration
+from utils.guard import db_guard
 
 
 def _settings_kb(s: dict) -> InlineKeyboardMarkup:
@@ -19,6 +20,7 @@ def _settings_kb(s: dict) -> InlineKeyboardMarkup:
 
 
 @Client.on_message(filters.command("settings") & filters.private & admin_filter)
+@db_guard
 async def settings_cmd(_, message: Message):
     s = await db.get_settings()
     text = (
@@ -33,6 +35,7 @@ async def settings_cmd(_, message: Message):
 
 
 @Client.on_callback_query(filters.regex(r"^tog:([a-z_]+)$"))
+@db_guard
 async def toggle_setting_cb(_, query: CallbackQuery):
     if not await db.is_admin(query.from_user.id):
         await query.answer("Admin only.", show_alert=True)
@@ -47,6 +50,7 @@ async def toggle_setting_cb(_, query: CallbackQuery):
 
 
 @Client.on_message(filters.command("shortner") & filters.private & admin_filter)
+@db_guard
 async def shortner_cmd(_, message: Message):
     if len(message.command) < 3:
         await message.reply_text(
@@ -67,6 +71,7 @@ async def shortner_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("setads") & filters.private & admin_filter)
+@db_guard
 async def setads_cmd(_, message: Message):
     if len(message.command) < 2:
         s = await db.get_settings()
@@ -93,6 +98,7 @@ async def setads_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("dlt_time") & filters.private & admin_filter)
+@db_guard
 async def dlt_time_cmd(_, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/dlt_time &lt;duration e.g. 10m, 1h, 0&gt;</code>")
@@ -111,6 +117,7 @@ async def dlt_time_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("startpic") & filters.private & admin_filter)
+@db_guard
 async def startpic_cmd(_, message: Message):
     arg = message.command[1].lower() if len(message.command) > 1 else ""
     s = await db.get_settings()
@@ -140,6 +147,7 @@ async def startpic_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("check_dlt_time") & filters.private & admin_filter)
+@db_guard
 async def check_dlt_time_cmd(_, message: Message):
     s = await db.get_settings()
     ad = s.get("auto_delete", 0)

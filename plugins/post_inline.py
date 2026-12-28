@@ -11,9 +11,11 @@ from pyrogram.types import (
 )
 from database import db
 from utils.filters import admin_filter
+from utils.guard import db_guard
 
 
 @Client.on_message(filters.command(["setpostchnl", "addpostchnl"]) & filters.private & admin_filter)
+@db_guard
 async def set_post_chnl_cmd(client: Client, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/setpostchnl -1001234567890</code>")
@@ -30,6 +32,7 @@ async def set_post_chnl_cmd(client: Client, message: Message):
 
 
 @Client.on_message(filters.command("delpostchnl") & filters.private & admin_filter)
+@db_guard
 async def del_post_chnl_cmd(_, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/delpostchnl -1001234567890</code>")
@@ -40,6 +43,7 @@ async def del_post_chnl_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("listpostchnl") & filters.private & admin_filter)
+@db_guard
 async def list_post_chnl_cmd(_, message: Message):
     chs = await db.get_post_channels()
     if not chs:
@@ -52,6 +56,7 @@ async def list_post_chnl_cmd(_, message: Message):
 
 
 @Client.on_callback_query(filters.regex(r"^post_all:(.+)$"))
+@db_guard
 async def post_all_cb(client: Client, query: CallbackQuery):
     if not await db.is_admin(query.from_user.id):
         await query.answer("Admin only.", show_alert=True)
@@ -88,6 +93,7 @@ async def post_all_cb(client: Client, query: CallbackQuery):
 
 
 @Client.on_inline_query()
+@db_guard
 async def inline_post_query(client: Client, query: InlineQuery):
     q = (query.query or "").strip()
     results = []

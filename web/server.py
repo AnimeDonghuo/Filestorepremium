@@ -90,7 +90,10 @@ def create_web_app(bot_username_getter) -> web.Application:
                 "<p><b>Don't try to be smart!</b> Please complete the verification originally instead of using bypass bots or bypassing tools.</p>",
             )
 
+        first_verify = not sess.get("verified")
         await db.update_verify_session(token, verified=True)
+        if first_verify and sess.get("post_code"):
+            await db.inc_verify_count(sess["post_code"])
         username = bot_username_getter()
         tg_url = f"https://t.me/{username}?start=v_{token}"
         return _html_page(
@@ -163,7 +166,10 @@ def create_web_app(bot_username_getter) -> web.Application:
         total_ads = int(settings.get("ads_count", 2) or 2)
         new_step = min(total_ads, sess.get("ad_step", 0) + 1)
         verified = new_step >= total_ads
+        first_verify = verified and not sess.get("verified")
         await db.update_verify_session(token, ad_step=new_step, verified=verified)
+        if first_verify and sess.get("post_code"):
+            await db.inc_verify_count(sess["post_code"])
         raise web.HTTPFound(f"/go/ads/{token}")
 
     app.router.add_get("/", health)

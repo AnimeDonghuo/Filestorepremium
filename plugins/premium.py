@@ -6,6 +6,7 @@ from database import db
 from utils.filters import admin_filter
 from utils.helpers import parse_duration, format_duration, parse_plan_durations
 import config
+from utils.guard import db_guard
 
 
 async def _resolve_public_url(file_id: str) -> str | None:
@@ -60,6 +61,7 @@ def _plan_price(seconds: int) -> tuple[int, int]:
 
 
 @Client.on_callback_query(filters.regex("^show_plan$"))
+@db_guard
 async def show_plan_cb(_, query: CallbackQuery):
     settings = await db.get_settings()
     msg = settings.get("plan_msg") or config.DEFAULT_PLAN_MSG
@@ -92,6 +94,7 @@ async def show_plan_cb(_, query: CallbackQuery):
 
 
 @Client.on_callback_query(filters.regex(r"^sel_plan:(\d+):(.+)$"))
+@db_guard
 async def select_plan_cb(_, query: CallbackQuery):
     secs = int(query.matches[0].group(1))
     label = query.matches[0].group(2)
@@ -130,6 +133,7 @@ async def select_plan_cb(_, query: CallbackQuery):
 
 
 @Client.on_callback_query(filters.regex(r"^pay_upi:(\d+):(\d+)$"))
+@db_guard
 async def pay_upi_cb(_, query: CallbackQuery):
     secs = int(query.matches[0].group(1))
     inr = int(query.matches[0].group(2))
@@ -155,6 +159,7 @@ async def pay_upi_cb(_, query: CallbackQuery):
 
 
 @Client.on_message(filters.command("setupi") & filters.private & admin_filter)
+@db_guard
 async def setupi_cmd(_, message: Message):
     if len(message.command) < 2:
         s = await db.get_settings()
@@ -178,6 +183,7 @@ _DEFAULT_STARS_MAP = {
 
 
 @Client.on_callback_query(filters.regex("^stars_menu$"))
+@db_guard
 async def stars_menu_cb(_, query: CallbackQuery):
     settings = await db.get_settings()
     durations = settings.get("plan_durations") or [
@@ -206,6 +212,7 @@ async def stars_menu_cb(_, query: CallbackQuery):
 
 
 @Client.on_callback_query(filters.regex(r"^buy_star:(\d+):(\d+)$"))
+@db_guard
 async def buy_star_cb(client: Client, query: CallbackQuery):
     secs = int(query.matches[0].group(1))
     stars = int(query.matches[0].group(2))
@@ -245,6 +252,7 @@ async def pre_checkout_handler(_, pre_checkout: PreCheckoutQuery):
 
 
 @Client.on_message(filters.successful_payment & filters.private)
+@db_guard
 async def successful_star_payment(client: Client, message: Message):
     sp = message.successful_payment
     payload = sp.invoice_payload or ""
@@ -300,6 +308,7 @@ async def setplan_cmd(_, message: Message):
 
 
 @Client.on_message(filters.private & admin_filter & ~filters.command(["cancel", "skip"]), group=4)
+@db_guard
 async def catch_plan_setup(_, message: Message):
     uid = message.from_user.id
     if uid not in _PLAN_SETUP:
@@ -348,6 +357,7 @@ async def send_ss_cb(_, query: CallbackQuery):
 
 
 @Client.on_message(filters.photo & filters.private, group=5)
+@db_guard
 async def receive_payment_ss(client: Client, message: Message):
     uid = message.from_user.id
     if uid not in _WAITING_SS:
@@ -397,6 +407,7 @@ async def receive_payment_ss(client: Client, message: Message):
 
 
 @Client.on_callback_query(filters.regex(r"^pay_ok:(\d+):(\d+)$"))
+@db_guard
 async def pay_approve_cb(client: Client, query: CallbackQuery):
     if query.from_user.id != config.OWNER_ID and not await db.is_admin(query.from_user.id):
         await query.answer("Admin only.", show_alert=True)
@@ -425,6 +436,7 @@ async def pay_approve_cb(client: Client, query: CallbackQuery):
 
 
 @Client.on_callback_query(filters.regex(r"^pay_no:(\d+)$"))
+@db_guard
 async def pay_reject_cb(client: Client, query: CallbackQuery):
     if query.from_user.id != config.OWNER_ID and not await db.is_admin(query.from_user.id):
         await query.answer("Admin only.", show_alert=True)
@@ -500,6 +512,7 @@ async def cancel_reject_cmd(_, message: Message):
 
 # ---------- MANUAL PREMIUM COMMANDS ----------
 @Client.on_message(filters.command("addpremium") & filters.private & admin_filter)
+@db_guard
 async def addpremium_cmd(client: Client, message: Message):
     if len(message.command) < 3:
         await message.reply_text("Usage: <code>/addpremium &lt;user_id&gt; &lt;duration e.g. 7d, 30d, 1d&gt;</code>")
@@ -527,6 +540,7 @@ async def addpremium_cmd(client: Client, message: Message):
 
 
 @Client.on_message(filters.command(["delpremium", "remove_premium"]) & filters.private & admin_filter)
+@db_guard
 async def delpremium_cmd(_, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/delpremium &lt;user_id&gt;</code>")
@@ -536,6 +550,7 @@ async def delpremium_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command(["premiumusers", "premium_users"]) & filters.private & admin_filter)
+@db_guard
 async def list_premium_cmd(_, message: Message):
     users = await db.list_premium()
     if not users:
@@ -549,6 +564,7 @@ async def list_premium_cmd(_, message: Message):
 
 # ---------- REDEEM CODES ----------
 @Client.on_message(filters.command("genpre") & filters.private & admin_filter)
+@db_guard
 async def genpre_cmd(_, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/genpre &lt;duration&gt; [count] [max_uses]</code>\nExample: <code>/genpre 7d 5 1</code>")
@@ -572,6 +588,7 @@ async def genpre_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("redeem") & filters.private)
+@db_guard
 async def redeem_cmd(_, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/redeem VIP-XXXXXXXX</code>")

@@ -7,6 +7,7 @@ from database import db
 from utils.filters import get_missing_fsubs
 from utils.helpers import check_access_window, format_duration, sign_token
 import config
+from utils.guard import db_guard
 
 _SEARCH_COOLDOWN: dict[int, float] = {}
 
@@ -31,9 +32,12 @@ async def _send_fsub_prompt(client: Client, message: Message, missing: list[dict
     text = settings.get("fsub_msg") or config.DEFAULT_FSUB_MSG
     pic = settings.get("fsub_pic") or ""
     if pic:
-        await message.reply_photo(pic, caption=text, reply_markup=InlineKeyboardMarkup(buttons))
-    else:
-        await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
+        try:
+            await message.reply_photo(pic, caption=text, reply_markup=InlineKeyboardMarkup(buttons))
+            return
+        except Exception:
+            pass
+    await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
 
 
 async def _deliver_post(client: Client, user_id: int, message: Message, post: dict):
@@ -105,7 +109,8 @@ async def _send_verification_menu(client: Client, message: Message, post: dict, 
     if settings.get("ads_enabled") and settings.get("ads_url"):
         tok = sign_token(message.from_user.id, post["code"], "ads")
         await db.create_verify_session(tok, message.from_user.id, post["code"], "ads")
-        buttons.append([InlineKeyboardButton("2. Watch Ads (2 Ads)", url=f"{config.BASE_URL}/go/ads/{tok}")])
+        ads_count = int(settings.get("ads_count", 2) or 2)
+        buttons.append([InlineKeyboardButton(f"2. Watch Ads ({ads_count} Ads)", url=f"{config.BASE_URL}/go/ads/{tok}")])
     if settings.get("plan_enabled"):
         buttons.append([InlineKeyboardButton("3. Show Plan (VIP / No Ads)", callback_data="show_plan")])
 
@@ -131,6 +136,7 @@ async def _send_verification_menu(client: Client, message: Message, post: dict, 
 
 
 @Client.on_message(filters.command("start") & filters.private)
+@db_guard
 async def start_cmd(client: Client, message: Message):
     user = message.from_user
     if not user:
@@ -154,9 +160,12 @@ async def start_cmd(client: Client, message: Message):
         pics = settings.get("start_pics") or []
         pic = random.choice(pics) if pics else (settings.get("start_pic") or "")
         if pic:
-            await message.reply_photo(pic, caption=text, reply_markup=kb)
-        else:
-            await message.reply_text(text, reply_markup=kb)
+            try:
+                await message.reply_photo(pic, caption=text, reply_markup=kb)
+                return
+            except Exception:
+                pass
+        await message.reply_text(text, reply_markup=kb)
         return
 
     arg = args[0]
@@ -210,6 +219,7 @@ async def start_cmd(client: Client, message: Message):
 
 
 @Client.on_callback_query(filters.regex("^about_bot$"))
+@db_guard
 async def about_cb(_, query: CallbackQuery):
     settings = await db.get_settings()
     await query.message.edit_text(
@@ -227,6 +237,7 @@ async def close_cb(_, query: CallbackQuery):
 
 
 @Client.on_message(filters.command("search") & filters.private)
+@db_guard
 async def search_cmd(client: Client, message: Message):
     user_id = message.from_user.id
     if await db.is_banned(user_id):
@@ -254,12 +265,16 @@ async def search_cmd(client: Client, message: Message):
         cap = post.get("post_caption") or f"<b>{post.get('title', 'Release')}</b>"
         pic = post.get("post_photo") or ""
         if pic:
-            await message.reply_photo(pic, caption=cap, reply_markup=kb)
-        else:
-            await message.reply_text(cap, reply_markup=kb)
+            try:
+                await message.reply_photo(pic, caption=cap, reply_markup=kb)
+                continue
+            except Exception:
+                pass
+        await message.reply_text(cap, reply_markup=kb)
 
 
 @Client.on_message(filters.command(["profile", "myplan"]) & filters.private)
+@db_guard
 async def profile_cmd(_, message: Message):
     user = message.from_user
     owner = user.id == config.OWNER_ID

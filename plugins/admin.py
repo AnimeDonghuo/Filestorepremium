@@ -9,6 +9,7 @@ from database import db
 from utils.filters import admin_filter, owner_filter
 from utils.helpers import parse_duration
 import config
+from utils.guard import db_guard
 
 USER_COMMANDS = [
     BotCommand("start", "Start the bot"),
@@ -48,6 +49,8 @@ ADMIN_COMMANDS = USER_COMMANDS + [
     BotCommand("fsub_mode", "Toggle Request ForceSub mode"),
     BotCommand("db", "List DB channels"),
     BotCommand("adddb", "Add DB channel"),
+    BotCommand("setdb", "Set primary DB channel"),
+    BotCommand("count", "Verification count (all/per post)"),
     BotCommand("removedb", "Remove DB channel"),
     BotCommand("setpostchnl", "Add target post channel"),
     BotCommand("delpostchnl", "Remove target post channel"),
@@ -91,7 +94,8 @@ async def commands_cmd(_, message: Message):
         "<b>Bot Commands</b>\n\n"
         "<b>Files & Posts:</b>\n"
         "/genlink, /batch, /nbatch, /custom_batch, /search\n"
-        "/db, /adddb, /removedb\n\n"
+        "/db, /adddb, /setdb, /removedb\n"
+        "/count\n\n"
         "<b>Donghua Pics & Aliases:</b>\n"
         "/setpic, /getpic, /delpic, /listpics\n"
         "/addalias, /aliases, /delalias\n\n"
@@ -108,12 +112,14 @@ async def commands_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("users") & filters.private & admin_filter)
+@db_guard
 async def users_cmd(_, message: Message):
     count = await db.count_users()
     await message.reply_text(f"Total users: <b>{count}</b>")
 
 
 @Client.on_message(filters.command("stats") & admin_filter)
+@db_guard
 async def stats_cmd(_, message: Message):
     uptime = int(time.time() - START_TIME)
     h, rem = divmod(uptime, 3600)
@@ -130,8 +136,36 @@ async def stats_cmd(_, message: Message):
     )
 
 
+@Client.on_message(filters.command("count") & filters.private & admin_filter)
+@db_guard
+async def count_cmd(_, message: Message):
+    args = message.command[1:] if len(message.command) > 1 else []
+    if args:
+        post = await db.get_post(args[0])
+        if not post:
+            await message.reply_text("Post not found. Usage: <code>/count [post_code]</code>")
+            return
+        n = await db.get_verify_count(args[0])
+        await message.reply_text(
+            f"<b>Verification count</b> for <b>{post.get('title', 'Post')}</b> (<code>{args[0]}</code>):\n"
+            f"<b>{n}</b> verification(s)"
+        )
+        return
+    data = await db.get_verify_count()
+    lines = [f"<b>Total verifications:</b> {data.get('total', 0)}\n"]
+    per = data.get("per_post", {})
+    if per:
+        lines.append("<b>Per post:</b>")
+        for code, n in sorted(per.items(), key=lambda x: -x[1])[:20]:
+            post = await db.get_post(code)
+            title = post.get("title", code) if post else code
+            lines.append(f"• <b>{title}</b> (<code>{code}</code>): <b>{n}</b>")
+    await message.reply_text("\n".join(lines))
+
+
 # ---------- ADMINS ----------
 @Client.on_message(filters.command("add_admin") & filters.private & owner_filter)
+@db_guard
 async def add_admin_cmd(_, message: Message):
     if len(message.command) < 2 or not message.command[1].isdigit():
         await message.reply_text("Usage: <code>/add_admin &lt;user_id&gt;</code>")
@@ -142,6 +176,7 @@ async def add_admin_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("deladmin") & filters.private & owner_filter)
+@db_guard
 async def del_admin_cmd(_, message: Message):
     if len(message.command) < 2 or not message.command[1].isdigit():
         await message.reply_text("Usage: <code>/deladmin &lt;user_id&gt;</code>")
@@ -152,6 +187,7 @@ async def del_admin_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("admins") & filters.private & admin_filter)
+@db_guard
 async def list_admins_cmd(_, message: Message):
     admins = await db.get_admins()
     text = "<b>Admins:</b>\n" + "\n".join(f"• <code>{a}</code>" for a in admins)
@@ -160,6 +196,7 @@ async def list_admins_cmd(_, message: Message):
 
 # ---------- BAN / UNBAN ----------
 @Client.on_message(filters.command("ban") & filters.private & admin_filter)
+@db_guard
 async def ban_cmd(_, message: Message):
     if len(message.command) < 2 or not message.command[1].isdigit():
         await message.reply_text("Usage: <code>/ban &lt;user_id&gt; [reason]</code>")
@@ -171,6 +208,7 @@ async def ban_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("unban") & filters.private & admin_filter)
+@db_guard
 async def unban_cmd(_, message: Message):
     if len(message.command) < 2 or not message.command[1].isdigit():
         await message.reply_text("Usage: <code>/unban &lt;user_id&gt;</code>")
@@ -181,6 +219,7 @@ async def unban_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("banlist") & filters.private & admin_filter)
+@db_guard
 async def banlist_cmd(_, message: Message):
     bans = await db.get_banlist()
     if not bans:
@@ -215,6 +254,11 @@ async def _run_broadcast(message: Message, pin: bool = False, delete_after: int 
             await asyncio.sleep(e.value)
         except (UserIsBlocked, InputUserDeactivated):
             failed += 1
+            # Remove users who blocked/deactivated so future broadcasts don't retry them
+            try:
+                await db.delete_user(uid)
+            except Exception:
+                pass
         except Exception:
             failed += 1
     await status.edit_text(f"Broadcast finished.\nSent: <b>{sent}</b> | Failed: <b>{failed}</b>")
@@ -246,6 +290,7 @@ async def dbroadcast_cmd(_, message: Message):
 
 # ---------- BACKUP ----------
 @Client.on_message(filters.command("backup") & filters.private & owner_filter)
+@db_guard
 async def backup_cmd(_, message: Message):
     data = await db.export_backup()
     path = f"backup_{int(time.time())}.json"

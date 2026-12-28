@@ -7,7 +7,18 @@ import config
 
 class Database:
     def __init__(self, uri: str, db_name: str):
-        self._client = AsyncIOMotorClient(uri)
+        # Resilience for free-tier hosts (Koyeb/Render): short selection timeout so
+        # a dead/unreachable cluster fails fast instead of blocking workers for 30s.
+        self._client = AsyncIOMotorClient(
+            uri,
+            serverSelectionTimeoutMS=8000,
+            connectTimeoutMS=8000,
+            socketTimeoutMS=30000,
+            maxPoolSize=10,
+            minPoolSize=1,
+            maxIdleTimeMS=60000,
+            appname="filestorepremium-bot",
+        )
         self.db = self._client[db_name]
         self.users = self.db["users"]
         self.admins = self.db["admins"]
@@ -22,6 +33,7 @@ class Database:
         self.premium = self.db["premium_users"]
         self.redeem_codes = self.db["redeem_codes"]
         self.verify = self.db["verify_sessions"]
+        self.verify_count = self.db["verify_count"]
         # Lightweight in-memory TTL cache (reduces MongoDB round-trips on free tier)
         self._settings_cache: Optional[dict[str, Any]] = None
         self._settings_cache_at: float = 0.0
@@ -149,6 +161,9 @@ class Database:
             upsert=True,
         )
 
+    async def delete_user(self, user_id: int):
+        await self.users.delete_one({"user_id": user_id})
+
     async def unban_user(self, user_id: int):
         await self.bans.delete_one({"user_id": user_id})
 
@@ -223,6 +238,14 @@ class Database:
 
     async def get_db_channels(self) -> list[dict]:
         return [c async for c in self.db_channels.find({})]
+
+    async def set_primary_db_channel(self, channel_id: int) -> bool:
+        doc = await self.db_channels.find_one({"channel_id": channel_id})
+        if not doc:
+            return False
+        await self.db_channels.update_many({}, {"$set": {"is_primary": False}})
+        await self.db_channels.update_one({"channel_id": channel_id}, {"$set": {"is_primary": True}})
+        return True
 
     async def get_primary_db_channel(self) -> int:
         doc = await self.db_channels.find_one({"is_primary": True})
@@ -437,6 +460,25 @@ class Database:
 
     async def update_verify_session(self, token: str, **kwargs):
         await self.verify.update_one({"token": token}, {"$set": kwargs})
+
+    # ---------- VERIFY COUNTERS (FileStore Token /count) ----------
+    async def inc_verify_count(self, post_code: str) -> int:
+        doc = await self.verify_count.find_one_and_update(
+            {"post_code": post_code},
+            {"$inc": {"count": 1}, "$set": {"post_code": post_code, "updated_at": int(time.time())}},
+            upsert=True,
+            return_document=True,
+        )
+        return doc.get("count", 1) if doc else 1
+
+    async def get_verify_count(self, post_code: Optional[str] = None):
+        """Return per-post counts if post_code given; otherwise total + per-post dict."""
+        if post_code:
+            doc = await self.verify_count.find_one({"post_code": post_code})
+            return doc.get("count", 0) if doc else 0
+        docs = [d async for d in self.verify_count.find({})]
+        total = sum(d.get("count", 0) for d in docs)
+        return {"total": total, "per_post": {d["post_code"]: d["count"] for d in docs}}
 
     # ---------- BACKUP ----------
     async def export_backup(self) -> dict:

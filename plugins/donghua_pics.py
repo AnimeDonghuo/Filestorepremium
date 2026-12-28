@@ -3,11 +3,13 @@ from pyrogram.types import Message
 from database import db
 from utils.filters import admin_filter
 from utils.helpers import slugify
+from utils.guard import db_guard
 
 _PENDING_PIC: dict[int, str] = {}
 
 
 @Client.on_message(filters.command("setpic") & filters.private & admin_filter)
+@db_guard
 async def setpic_cmd(_, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/setpic Donghua Name</code> (reply to a photo or send it next)")
@@ -24,6 +26,7 @@ async def setpic_cmd(_, message: Message):
 
 
 @Client.on_message(filters.photo & filters.private & admin_filter, group=2)
+@db_guard
 async def catch_pending_pic(_, message: Message):
     uid = message.from_user.id
     if uid not in _PENDING_PIC:
@@ -35,6 +38,7 @@ async def catch_pending_pic(_, message: Message):
 
 
 @Client.on_message(filters.command("getpic") & filters.private & admin_filter)
+@db_guard
 async def getpic_cmd(_, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/getpic Donghua Name</code>")
@@ -52,6 +56,7 @@ async def getpic_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("delpic") & filters.private & admin_filter)
+@db_guard
 async def delpic_cmd(_, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/delpic Donghua Name</code>")
@@ -64,6 +69,7 @@ async def delpic_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("listpics") & filters.private & admin_filter)
+@db_guard
 async def listpics_cmd(_, message: Message):
     docs = await db.list_pics(50)
     if not docs:
@@ -76,6 +82,7 @@ async def listpics_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("addalias") & filters.private & admin_filter)
+@db_guard
 async def addalias_cmd(_, message: Message):
     raw = message.text.split(None, 1)[1] if len(message.command) > 1 else ""
     if "|" not in raw:
@@ -94,6 +101,7 @@ async def addalias_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("aliases") & filters.private & admin_filter)
+@db_guard
 async def aliases_cmd(_, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/aliases Donghua Name</code>")
@@ -108,6 +116,7 @@ async def aliases_cmd(_, message: Message):
 
 
 @Client.on_message(filters.command("delalias") & filters.private & admin_filter)
+@db_guard
 async def delalias_cmd(_, message: Message):
     raw = message.text.split(None, 1)[1] if len(message.command) > 1 else ""
     if "|" not in raw:

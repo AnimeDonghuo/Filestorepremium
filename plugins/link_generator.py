@@ -5,6 +5,7 @@ from database import db
 from utils.filters import admin_filter
 from utils.helpers import extract_title_name, extract_season_episode, extract_quality, slugify
 from utils.anime_api import fetch_anime_info, format_auto_post
+from utils.guard import db_guard
 
 # Waiting for missing donghua poster from admin: user_id -> pending post payload
 _WAITING_POSTER: dict[int, dict] = {}
@@ -112,6 +113,7 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
 
 
 @Client.on_message(filters.photo & filters.private & admin_filter, group=1)
+@db_guard
 async def handle_waiting_poster(client: Client, message: Message):
     uid = message.from_user.id
     if uid not in _WAITING_POSTER:
@@ -140,6 +142,7 @@ async def skip_poster_cmd(client: Client, message: Message):
 
 
 @Client.on_message(filters.command("genlink") & filters.private & admin_filter)
+@db_guard
 async def genlink_cmd(client: Client, message: Message):
     db_ch = await db.get_primary_db_channel()
     if message.reply_to_message:
@@ -160,6 +163,7 @@ async def genlink_cmd(client: Client, message: Message):
 
 
 @Client.on_message(filters.command(["batch", "nbatch"]) & filters.private & admin_filter)
+@db_guard
 async def batch_cmd(client: Client, message: Message):
     if len(message.command) < 3:
         await message.reply_text("Usage: <code>/batch &lt;first_msg_id_or_link&gt; &lt;last_msg_id_or_link&gt;</code>")
@@ -181,6 +185,7 @@ async def batch_cmd(client: Client, message: Message):
 
 
 @Client.on_message(filters.command("custom_batch") & filters.private & admin_filter)
+@db_guard
 async def custom_batch_cmd(client: Client, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/custom_batch 101 105 110</code>")
@@ -200,6 +205,7 @@ async def custom_batch_cmd(client: Client, message: Message):
     filters.private & admin_filter & (filters.document | filters.video | filters.audio),
     group=3,
 )
+@db_guard
 async def direct_file_upload(client: Client, message: Message):
     db_ch = await db.get_primary_db_channel()
     copied = await message.copy(db_ch)
