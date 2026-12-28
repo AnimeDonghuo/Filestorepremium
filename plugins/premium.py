@@ -1,7 +1,7 @@
 import time
 from datetime import datetime, timezone
 from pyrogram import Client, filters
-from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice, PreCheckoutQuery
 from database import db
 from utils.filters import admin_filter
 from utils.helpers import parse_duration, format_duration, parse_plan_durations
@@ -32,6 +32,104 @@ async def show_plan_cb(_, query: CallbackQuery):
     else:
         await query.message.reply_text(msg, reply_markup=kb)
     await query.answer()
+
+
+# ---------- NATIVE TELEGRAM STARS PAYMENTS (AUTOMATIC) ----------
+_DEFAULT_STARS_MAP = {
+    30 * 86400: 50,
+    90 * 86400: 125,
+    180 * 86400: 250,
+    365 * 86400: 500,
+}
+
+
+@Client.on_callback_query(filters.regex("^stars_menu$"))
+async def stars_menu_cb(_, query: CallbackQuery):
+    settings = await db.get_settings()
+    durations = settings.get("plan_durations") or [
+        {"label": "1mo", "seconds": 30 * 86400},
+        {"label": "3mo", "seconds": 90 * 86400},
+        {"label": "6mo", "seconds": 180 * 86400},
+        {"label": "1y", "seconds": 365 * 86400},
+    ]
+    rows = []
+    for d in durations:
+        secs = int(d["seconds"])
+        stars = _DEFAULT_STARS_MAP.get(secs) or max(10, round(secs / 86400 * 2))
+        rows.append([
+            InlineKeyboardButton(
+                f"{d['label']} — {stars} Stars",
+                callback_data=f"buy_star:{secs}:{stars}",
+            )
+        ])
+    rows.append([InlineKeyboardButton("Close", callback_data="close_msg")])
+    await query.message.reply_text(
+        "<b>Pay with Telegram Stars</b>\n\n"
+        "Select a plan below for <b>instant automatic VIP activation</b>:",
+        reply_markup=InlineKeyboardMarkup(rows),
+    )
+    await query.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^buy_star:(\d+):(\d+)$"))
+async def buy_star_cb(client: Client, query: CallbackQuery):
+    secs = int(query.matches[0].group(1))
+    stars = int(query.matches[0].group(2))
+    dur_label = format_duration(secs)
+    try:
+        await client.send_invoice(
+            chat_id=query.from_user.id,
+            title=f"VIP Premium — {dur_label}",
+            description=f"Instant VIP access for {dur_label}. No ads, no shortlinks, direct file downloads.",
+            payload=f"vip:{query.from_user.id}:{secs}",
+            currency="XTR",
+            prices=[LabeledPrice(label=f"VIP {dur_label}", amount=stars)],
+            provider_token="",
+        )
+        await query.answer()
+    except Exception as e:
+        await query.answer(f"Could not create Stars invoice: {e}", show_alert=True)
+
+
+@Client.on_pre_checkout_query()
+async def pre_checkout_handler(_, pre_checkout: PreCheckoutQuery):
+    await pre_checkout.answer(ok=True)
+
+
+@Client.on_message(filters.successful_payment & filters.private)
+async def successful_star_payment(client: Client, message: Message):
+    sp = message.successful_payment
+    payload = sp.invoice_payload or ""
+    if not payload.startswith("vip:"):
+        return
+    try:
+        _, uid_str, secs_str = payload.split(":", 2)
+        target_id = int(uid_str)
+        seconds = int(secs_str)
+    except Exception:
+        return
+
+    new_exp = await db.add_premium(target_id, seconds)
+    dur_str = format_duration(seconds)
+    exp_str = _fmt_exp(new_exp)
+
+    await message.reply_text(
+        f"<b>Congratulations! Your VIP Premium is Active!</b>\n\n"
+        f"<b>Paid:</b> {sp.total_amount} Stars\n"
+        f"<b>Plan Duration:</b> {dur_str}\n"
+        f"<b>Expires On:</b> {exp_str}\n\n"
+        "Enjoy instant, ad-free file access!"
+    )
+    try:
+        await client.send_message(
+            config.LOG_CHANNEL_ID,
+            f"<b>TG Stars Payment Received</b>\n"
+            f"User: {message.from_user.mention} (<code>{target_id}</code>)\n"
+            f"Amount: <b>{sp.total_amount} Stars</b>\n"
+            f"Plan: <b>{dur_str}</b> | Expires: {exp_str}",
+        )
+    except Exception:
+        pass
 
 
 # ---------- SET PLAN (OWNER) ----------
