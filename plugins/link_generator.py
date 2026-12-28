@@ -3,7 +3,7 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from database import db
 from utils.filters import admin_filter
-from utils.helpers import extract_title_name, slugify
+from utils.helpers import extract_title_name, extract_season_episode, slugify
 from utils.anime_api import fetch_anime_info, format_auto_post
 
 # Waiting for missing donghua poster from admin: user_id -> pending post payload
@@ -56,8 +56,11 @@ async def _finalize_post(client: Client, message: Message, payload: dict, photo_
         await message.reply_text(caption, reply_markup=kb)
 
 
-async def _create_auto_post(client: Client, message: Message, db_channel_id: int, msg_ids: list[int], raw_name: str):
+async def _create_auto_post(client: Client, message: Message, db_channel_id: int, msg_ids: list[int], raw_name: str, ep_override: str = ""):
     base_name = extract_title_name(raw_name)
+    season, ep = extract_season_episode(raw_name)
+    if ep_override:
+        ep = ep_override
     slug = slugify(base_name)
 
     info = await fetch_anime_info(base_name)
@@ -66,7 +69,7 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
         title_slug = slugify(title)
         synonyms = [slugify(s) for s in info.get("synonyms", []) if slugify(s)]
         all_aliases = list({slug, title_slug, *synonyms})
-        caption = format_auto_post(info, base_name)
+        caption = format_auto_post(info, base_name, season=season, episode=ep)
         pic_doc = await db.find_pic(title_slug, aliases=all_aliases, anilist_id=info.get("anilist_id"))
         cover = info.get("cover", "")
         anilist_id = info.get("anilist_id")
@@ -168,8 +171,12 @@ async def batch_cmd(client: Client, message: Message):
     db_ch = await db.get_primary_db_channel()
     msg_ids = list(range(first_id, last_id + 1))
     first_msg = await client.get_messages(db_ch, first_id)
+    last_msg = await client.get_messages(db_ch, last_id)
     raw_name = _get_media_name(first_msg) if first_msg else "Batch Release"
-    await _create_auto_post(client, message, db_ch, msg_ids, raw_name)
+    _, ep1 = extract_season_episode(raw_name)
+    _, ep2 = extract_season_episode(_get_media_name(last_msg) if last_msg else "")
+    ep_range = f"{ep1}-{ep2}" if (ep1 and ep2 and ep1 != ep2) else ep1
+    await _create_auto_post(client, message, db_ch, msg_ids, raw_name, ep_override=ep_range)
 
 
 @Client.on_message(filters.command("custom_batch") & filters.private & admin_filter)

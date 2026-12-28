@@ -162,26 +162,34 @@ def _clean_synopsis(text: str, limit: int = 240) -> str:
     return clean
 
 
-def format_auto_post(info: dict, fallback_title: str, powered_by: str = "") -> str:
+def format_auto_post(
+    info: dict,
+    fallback_title: str,
+    powered_by: str = "",
+    season: str = "",
+    episode: str = "",
+) -> str:
     title = info.get("title") or fallback_title
     status = info.get("status") or "Unknown"
     score = info.get("score")
     genres = ", ".join(info.get("genres", [])[:5]) or "Donghua"
-    lines = [
-        f"<b>🎬 {title}</b>",
-        f"<b>📊 Status:</b> {status}",
-    ]
+    lines = [f"<b>🎬 {title}</b>"]
+
+    if season or episode:
+        parts = []
+        if season:
+            parts.append(f"<b>{season}</b>")
+        if episode:
+            parts.append(f"<b>Ep {episode}</b>")
+        lines.append(f"<b>📺 {' | '.join(parts)}</b>")
+
+    lines.append(f"<b>📊 Status:</b> {status}")
     if score:
         lines.append(f"<b>⭐ Rating:</b> {score}/100")
     lines.append(f"<b>🎭 Genres:</b> {genres}")
     synopsis = _clean_synopsis(info.get("synopsis", ""))
     if synopsis:
         lines.append(f"\n<b>📖 Synopsis:</b> <i>{synopsis}</i>")
-    seasons = info.get("seasons") or []
-    if seasons:
-        lines.append("\n<b>📺 Seasons & Episodes:</b>")
-        for idx, s in enumerate(seasons[:8], 1):
-            lines.append(f"• S{idx}: {s['title']} — <b>{s['episodes']} eps</b>")
     if powered_by:
         lines.append(f"\n<b>⚡ Powered by:</b> {powered_by}")
     return "\n".join(lines)

@@ -14,6 +14,27 @@ def slugify(text: str) -> str:
     return text.strip("_")
 
 
+def extract_season_episode(raw: str) -> tuple[str, str]:
+    """Extract short season (e.g. 'S5') and episode/range (e.g. '140' or '1-15') from a filename."""
+    s = re.sub(r"\.[a-z0-9]{2,4}$", "", raw.strip(), flags=re.I)
+    season = ""
+    ep = ""
+
+    ms = re.search(r"\b(?:season\s*|s)(\d{1,2})\b", s, re.I)
+    if ms:
+        season = f"S{int(ms.group(1))}"
+
+    # Range like EP 01-15 / E1-15 / 01 - 15
+    mr = re.search(r"\b(?:ep(?:isode)?\s*|e)?(\d{1,4})\s*[-–~to]+\s*(\d{1,4})\b", s, re.I)
+    if mr and int(mr.group(2)) > int(mr.group(1)):
+        ep = f"{int(mr.group(1))}-{int(mr.group(2))}"
+    else:
+        me = re.search(r"\b(?:ep(?:isode)?\s*|e)(\d{1,4})\b", s, re.I)
+        if me:
+            ep = str(int(me.group(1)))
+    return season, ep
+
+
 def extract_title_name(raw: str) -> str:
     """Strip episode, season, resolution, codecs, and release group tags to get base name."""
     s = re.sub(r"\.[a-z0-9]{2,4}$", "", raw.strip(), flags=re.I)
