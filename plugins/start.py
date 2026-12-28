@@ -100,13 +100,29 @@ async def start_cmd(client: Client, message: Message):
         await deliver_post(client, message, post, quality_filter=sess.get("quality_filter") or None)
         return
 
-    # Regular file post code
-    post = await db.get_post(arg)
+    # Regular file post code — optionally quality-filtered
+    # (<code>-<quality>, e.g. https://t.me/bot?start=CODE-1080p).
+    code_part, quality_part = arg, None
+    if "-" in arg:
+        code_part, _, q = arg.rpartition("-")
+        if q and code_part.isalnum() and q.isalnum():
+            quality_part = q
+        else:
+            code_part, quality_part = arg, None
+    post = await db.get_post(code_part)
     if not post:
         await message.reply_text("This link is invalid or the file has been removed.")
         return
 
-    await deliver_post(client, message, post)
+    # Guard against stale/unknown quality suffixes (post has no per-file
+    # qualities, or that quality isn't among them) — deliver everything.
+    if quality_part:
+        msg_qualities = post.get("msg_qualities") or {}
+        all_qs = {str(v).lower() for v in msg_qualities.values()}
+        if not all_qs or quality_part.lower() not in all_qs:
+            quality_part = None
+
+    await deliver_post(client, message, post, quality_filter=quality_part)
 
 
 @Client.on_callback_query(filters.regex("^about_bot$"))
