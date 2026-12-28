@@ -76,7 +76,7 @@ async def post_all_cb(client: Client, query: CallbackQuery):
         try:
             chat = await client.get_chat(ch["channel_id"])
             powered = f"@{chat.username}" if getattr(chat, "username", None) else (ch.get("title") or chat.title or "")
-            ch_cap = f"{cap}\n\n<b>⚡ Powered by:</b> {powered}" if powered else cap
+            ch_cap = f"{cap}\n🔗 <b>Powered By</b> {powered}" if powered else cap
             if pic:
                 await client.send_photo(ch["channel_id"], pic, caption=ch_cap, reply_markup=kb)
             else:

@@ -168,28 +168,33 @@ def format_auto_post(
     powered_by: str = "",
     season: str = "",
     episode: str = "",
+    quality: str = "",
+    audio: str = "Chinese | Eng Sub",
 ) -> str:
     title = info.get("title") or fallback_title
-    status = info.get("status") or "Unknown"
     score = info.get("score")
-    genres = ", ".join(info.get("genres", [])[:5]) or "Donghua"
-    lines = [f"<b>🎬 {title}</b>"]
+    rating_str = f"{score / 10:.1f} / 10" if score else "N/A"
+    ep_str = episode or (f"{season} Complete" if season else str(info.get("episodes") or "?"))
+    genres_list = info.get("genres") or ["Donghua"]
+    genres_tags = " ".join(f"#{g.replace(' ', '')}" for g in genres_list[:5])
+    if "#Donghua" not in genres_tags:
+        genres_tags += " #Donghua"
+    sep = "◇───────────────────────◇"
 
-    if season or episode:
-        parts = []
-        if season:
-            parts.append(f"<b>{season}</b>")
-        if episode:
-            parts.append(f"<b>Ep {episode}</b>")
-        lines.append(f"<b>📺 {' | '.join(parts)}</b>")
-
-    lines.append(f"<b>📊 Status:</b> {status}")
-    if score:
-        lines.append(f"<b>⭐ Rating:</b> {score}/100")
-    lines.append(f"<b>🎭 Genres:</b> {genres}")
-    synopsis = _clean_synopsis(info.get("synopsis", ""))
+    lines = [
+        f"<b>{title}</b>",
+        sep,
+        f"▸ <b>Audio</b> ≂ {audio}",
+        f"▸ <b>Rating</b> ≂ {rating_str}",
+    ]
+    if quality:
+        lines.append(f"▸ <b>Quality</b> ≂ {quality}")
+    lines.append(f"▸ <b>Episode</b> ≂ {ep_str}")
+    lines.append(f"▸ <b>Genres</b> ≂ {genres_tags}")
+    lines.append(sep)
+    synopsis = _clean_synopsis(info.get("synopsis", ""), limit=380)
     if synopsis:
-        lines.append(f"\n<b>📖 Synopsis:</b> <i>{synopsis}</i>")
+        lines.append(f"▸ <b>Synopsis</b> ≂\n<blockquote expandable>{synopsis}</blockquote>")
     if powered_by:
-        lines.append(f"\n<b>⚡ Powered by:</b> {powered_by}")
+        lines.append(f"🔗 <b>Powered By</b> {powered_by}")
     return "\n".join(lines)

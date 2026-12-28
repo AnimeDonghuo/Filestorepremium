@@ -3,7 +3,7 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from database import db
 from utils.filters import admin_filter
-from utils.helpers import extract_title_name, extract_season_episode, slugify
+from utils.helpers import extract_title_name, extract_season_episode, extract_quality, slugify
 from utils.anime_api import fetch_anime_info, format_auto_post
 
 # Waiting for missing donghua poster from admin: user_id -> pending post payload
@@ -59,6 +59,7 @@ async def _finalize_post(client: Client, message: Message, payload: dict, photo_
 async def _create_auto_post(client: Client, message: Message, db_channel_id: int, msg_ids: list[int], raw_name: str, ep_override: str = ""):
     base_name = extract_title_name(raw_name)
     season, ep = extract_season_episode(raw_name)
+    quality = extract_quality(raw_name)
     if ep_override:
         ep = ep_override
     slug = slugify(base_name)
@@ -69,7 +70,7 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
         title_slug = slugify(title)
         synonyms = [slugify(s) for s in info.get("synonyms", []) if slugify(s)]
         all_aliases = list({slug, title_slug, *synonyms})
-        caption = format_auto_post(info, base_name, season=season, episode=ep)
+        caption = format_auto_post(info, base_name, season=season, episode=ep, quality=quality)
         pic_doc = await db.find_pic(title_slug, aliases=all_aliases, anilist_id=info.get("anilist_id"))
         cover = info.get("cover", "")
         anilist_id = info.get("anilist_id")
