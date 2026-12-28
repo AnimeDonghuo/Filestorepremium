@@ -16,7 +16,21 @@ CHANNEL_ID = int(os.environ.get("CHANNEL_ID", "0"))
 LOG_CHANNEL_ID = int(os.environ.get("LOG_CHANNEL_ID", "0")) or OWNER_ID
 
 PORT = int(os.environ.get("PORT", "8080"))
-BASE_URL = os.environ.get("BASE_URL", f"http://0.0.0.0:{PORT}").rstrip("/")
+
+# Public base URL used for verification shortener/ads links. Must point to the
+# reachable public domain of the deployed bot (e.g. https://yourapp.koyeb.app).
+# Falls back to the platform-provided public URL, then a local placeholder.
+def _public_base_url() -> str:
+    explicit = os.environ.get("BASE_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    for var in ("RENDER_EXTERNAL_URL", "KOYEB_PUBLIC_URL", "FLYWY_URL", "APP_URL", "PUBLIC_URL"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            return val.rstrip("/")
+    return f"http://0.0.0.0:{PORT}"
+
+BASE_URL = _public_base_url()
 SECRET_KEY = os.environ.get("SECRET_KEY", "") or secrets.token_hex(32)
 
 WORKERS = int(os.environ.get("WORKERS", "4"))

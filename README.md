@@ -17,5 +17,7 @@ A lightweight Telegram File Store Bot built from scratch for **Koyeb / Render fr
 
 ## Deploy on Koyeb / Render (Free Tier)
 1. Create a free MongoDB Atlas cluster and copy your `DB_URI`.
+   **Important:** In Atlas → Network Access, whitelist the hosting platform — for free tiers use `0.0.0.0/0` (or add the platform's specific IP ranges). Without this, every command will fail with `ServerSelectionTimeoutError`.
 2. Set the environment variables from `.env.example` (especially `TG_BOT_TOKEN`, `APP_ID`, `API_HASH`, `OWNER_ID`, `DB_URI`, `CHANNEL_ID`, `BASE_URL`).
+   `BASE_URL` must be the **public** HTTPS address of the deployed app (e.g. `https://yourapp.koyeb.app`) — the shortener/ads verification buttons are built from it. On Render/Koyeb it is picked up automatically from `RENDER_EXTERNAL_URL` / `KOYEB_PUBLIC_URL` when unset.
 3. Deploy using the included `Dockerfile` (Koyeb) or `render.yaml` (Render). Health check runs on `GET /` at `0.0.0.0:$PORT`.
