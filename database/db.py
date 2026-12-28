@@ -1,3 +1,4 @@
+import asyncio
 import time
 import secrets
 from typing import Any, Optional
@@ -39,6 +40,32 @@ class Database:
         self._settings_cache_at: float = 0.0
         self._fsub_cache: Optional[list[dict]] = None
         self._fsub_cache_at: float = 0.0
+        # Circuit breaker: after a network failure the bot stops hammering Atlas
+        # for a short window (free-tier hosts are slow/unreliable). Successful
+        # pings close the circuit again.
+        self._circuit_open_until: float = 0.0
+        self._circuit_cooldown: float = 20.0
+
+    # ---------- CONNECTIVITY ----------
+    def circuit_open(self) -> bool:
+        """True while the DB is in cool-down after a recent failure."""
+        return self._circuit_open_until > time.time()
+
+    def mark_failure(self):
+        self._circuit_open_until = time.time() + self._circuit_cooldown
+
+    def mark_success(self):
+        self._circuit_open_until = 0.0
+
+    async def ping(self, timeout: float = 6.0) -> bool:
+        """Lightweight server ping used for health checks / recovery retries."""
+        try:
+            await asyncio.wait_for(self.users.find_one({"_id": "__health_check__"}), timeout=timeout)
+            self.mark_success()
+            return True
+        except Exception:
+            self.mark_failure()
+            return False
 
     async def init_indexes(self):
         await self.users.create_index("user_id", unique=True)

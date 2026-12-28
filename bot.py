@@ -102,14 +102,11 @@ class Bot(Client):
     async def _db_health_loop(self):
         """Retry MongoDB connectivity periodically (self-heals transient failures)."""
         for attempt in range(30):
-            try:
-                await asyncio.sleep(20)
-                await db.users.count_documents({})
+            await asyncio.sleep(20)
+            if await db.ping():
                 log.info("MongoDB connection recovered")
                 self._db_ok = True
                 return
-            except Exception:
-                continue
         log.error("MongoDB still unreachable after retries — check DB_URI / Atlas Network Access.")
 
     async def _expiry_reminder_loop(self):
