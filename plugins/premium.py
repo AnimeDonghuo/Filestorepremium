@@ -37,7 +37,7 @@ async def _resolve_public_url(file_id: str) -> str | None:
 _PLAN_SETUP: dict[int, dict] = {}
 _WAITING_SS: set[int] = set()
 _SS_COOLDOWN: dict[int, float] = {}
-_WAITING_REJECT_REASON: dict[int, int] = {}  # owner_id -> target_user_id
+_WAITING_REJECT_REASON: dict[int, dict] = {}  # owner_id -> {target_id, chat_id, message_id}
 
 
 def _fmt_exp(ts: int) -> str:
@@ -425,39 +425,77 @@ async def pay_approve_cb(client: Client, query: CallbackQuery):
 
 
 @Client.on_callback_query(filters.regex(r"^pay_no:(\d+)$"))
-async def pay_reject_cb(_, query: CallbackQuery):
+async def pay_reject_cb(client: Client, query: CallbackQuery):
     if query.from_user.id != config.OWNER_ID and not await db.is_admin(query.from_user.id):
         await query.answer("Admin only.", show_alert=True)
         return
     target_id = int(query.matches[0].group(1))
-    _WAITING_REJECT_REASON[query.from_user.id] = target_id
-    await query.message.reply_text(
-        f"Send the <b>rejection reason & warning</b> for user <code>{target_id}</code> (or send <code>default</code> for a standard rejection)."
+    uid = query.from_user.id
+    _WAITING_REJECT_REASON[uid] = {
+        "target_id": target_id,
+        "chat_id": query.message.chat.id,
+        "message_id": query.message.id,
+    }
+    prompt = (
+        f"<b>Rejection needed for user</b> <code>{target_id}</code>\n\n"
+        "Reply directly to this message with the <b>rejection reason &amp; warning</b> "
+        "(or send <code>default</code> for a standard rejection).\n"
+        "You can also send the reason in a private chat with this bot.\n"
+        "Send <code>/cancel</code> to abort the rejection."
     )
+    try:
+        await query.message.reply_text(prompt)
+    except Exception:
+        pass
+    try:
+        await client.send_message(uid, prompt)
+    except Exception:
+        pass
     await query.answer()
 
 
-@Client.on_message(filters.text & filters.private & admin_filter, group=6)
+@Client.on_message(filters.text & admin_filter & ~filters.command(["cancel", "skip"]), group=6)
 async def catch_reject_reason(client: Client, message: Message):
     uid = message.from_user.id
-    if uid not in _WAITING_REJECT_REASON:
+    state = _WAITING_REJECT_REASON.get(uid)
+    if not state:
         return
-    if message.text.startswith("/"):
+    text = message.text.strip()
+    if text.startswith("/"):
         return
-    target_id = _WAITING_REJECT_REASON.pop(uid)
-    reason = message.text.strip()
+    prompt_chat = state.get("chat_id")
+    is_private = message.chat.id == uid  # private chat -> chat.id == user id
+    in_same_chat = message.chat.id == prompt_chat
+    if not (is_private or in_same_chat):
+        return
+    _WAITING_REJECT_REASON.pop(uid, None)
+    target_id = state["target_id"]
+    reason = text
     if reason.lower() == "default":
-        text = (
+        text_out = (
             "<b>Payment Verification Rejected</b>\n\n"
             "We could not verify your payment screenshot. Please double-check your payment and contact the admin if needed."
         )
     else:
-        text = f"<b>Payment Verification Rejected</b>\n\n<b>Reason / Warning:</b> {reason}"
+        text_out = f"<b>Payment Verification Rejected</b>\n\n<b>Reason / Warning:</b> {reason}"
     try:
-        await client.send_message(target_id, text)
+        await client.send_message(target_id, text_out)
     except Exception:
         pass
-    await message.reply_text(f"Rejection sent to user <code>{target_id}</code>.")
+    try:
+        await message.reply_text(f"✅ Rejection sent to user <code>{target_id}</code>.")
+    except Exception:
+        pass
+
+
+@Client.on_message(filters.command("cancel") & filters.private & admin_filter)
+async def cancel_reject_cmd(_, message: Message):
+    uid = message.from_user.id
+    if uid in _WAITING_REJECT_REASON:
+        _WAITING_REJECT_REASON.pop(uid, None)
+        await message.reply_text("Rejection aborted.")
+    else:
+        await message.reply_text(f"No pending rejection for you.")
 
 
 # ---------- MANUAL PREMIUM COMMANDS ----------

@@ -262,16 +262,24 @@ async def search_cmd(client: Client, message: Message):
 @Client.on_message(filters.command(["profile", "myplan"]) & filters.private)
 async def profile_cmd(_, message: Message):
     user = message.from_user
+    owner = user.id == config.OWNER_ID
+    admin = owner or await db.is_admin(user.id)
     prem = await db.get_premium(user.id)
+    role = "Owner" if owner else ("Admin" if admin else "User")
     if prem:
         rem = max(0, prem["expires_at"] - int(time.time()))
         status = f"VIP Active ({format_duration(rem)} left)"
+    elif owner:
+        status = "Owner — direct access"
+    elif admin:
+        status = "Admin — direct access"
     else:
         status = "Free User"
     await message.reply_text(
         f"<b>Your Profile</b>\n\n"
         f"<b>ID:</b> <code>{user.id}</code>\n"
         f"<b>Name:</b> {user.mention}\n"
+        f"<b>Role:</b> {role}\n"
         f"<b>Plan:</b> {status}",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("View VIP Plans", callback_data="show_plan")]]),
     )
