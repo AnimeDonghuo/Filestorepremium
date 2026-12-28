@@ -94,6 +94,7 @@ async def _fetch_anilist(name: str) -> Optional[dict]:
             "status": (media.get("status") or "Unknown").replace("_", " ").title(),
             "score": media.get("averageScore"),
             "genres": media.get("genres") or [],
+            "synopsis": media.get("description") or "",
             "cover": (media.get("coverImage") or {}).get("extraLarge")
             or (media.get("coverImage") or {}).get("large")
             or "",
