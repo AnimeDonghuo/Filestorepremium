@@ -7,6 +7,33 @@ from utils.filters import admin_filter
 from utils.helpers import parse_duration, format_duration, parse_plan_durations
 import config
 
+
+async def _resolve_public_url(file_id: str) -> str | None:
+    """Resolve a Telegram file_id to a public Bot API URL.
+
+    Uses the Bot API getFile endpoint — the only reliable way to turn a bot
+    file_id into a public URL (kurigram has no get_file_path/high-level path
+    resolver).
+    """
+    if not file_id or not config.TG_BOT_TOKEN:
+        return None
+    try:
+        import aiohttp
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                f"https://api.telegram.org/bot{config.TG_BOT_TOKEN}/getFile",
+                params={"file_id": file_id},
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+                if data.get("ok") and data.get("result") and data["result"].get("file_path"):
+                    return f"https://api.telegram.org/file/bot{config.TG_BOT_TOKEN}/{data['result']['file_path']}"
+    except Exception:
+        pass
+    return None
+
 _PLAN_SETUP: dict[int, dict] = {}
 _WAITING_SS: set[int] = set()
 _SS_COOLDOWN: dict[int, float] = {}
@@ -189,11 +216,7 @@ async def buy_star_cb(client: Client, query: CallbackQuery):
     photo_url = None
     pic = settings.get("plan_pic") or ""
     if pic:
-        try:
-            f = await client.get_file(pic)
-            photo_url = f"https://api.telegram.org/file/bot{config.TG_BOT_TOKEN}/{f.file_path}"
-        except Exception:
-            photo_url = None
+        photo_url = await _resolve_public_url(pic)
     desc = (
         f"Instant VIP Premium — {dur_label}. No ads, no shortlink verification, "
         "direct file downloads, and early access to new uploads."
