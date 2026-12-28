@@ -74,6 +74,7 @@ class Database:
             "shortener_tutorial": "",
             "ads_enabled": False,
             "ads_url": "",
+            "stars_invoice_enabled": False,
             "plan_enabled": True,
             "plan_msg": config.DEFAULT_PLAN_MSG,
             "plan_pic": "",

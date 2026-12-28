@@ -11,8 +11,9 @@ def _settings_kb(s: dict) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(f"Shortener: {on('shortener_enabled')}", callback_data="tog:shortener_enabled"),
          InlineKeyboardButton(f"Watch Ads: {on('ads_enabled')}", callback_data="tog:ads_enabled")],
         [InlineKeyboardButton(f"Show Plan: {on('plan_enabled')}", callback_data="tog:plan_enabled"),
-         InlineKeyboardButton(f"Protect Content: {on('protect_content')}", callback_data="tog:protect_content")],
-        [InlineKeyboardButton(f"Hide Caption: {on('hide_caption')}", callback_data="tog:hide_caption")],
+         InlineKeyboardButton(f"Stars Invoice: {on('stars_invoice_enabled')}", callback_data="tog:stars_invoice_enabled")],
+        [InlineKeyboardButton(f"Protect Content: {on('protect_content')}", callback_data="tog:protect_content"),
+         InlineKeyboardButton(f"Hide Caption: {on('hide_caption')}", callback_data="tog:hide_caption")],
         [InlineKeyboardButton("Close", callback_data="close_msg")],
     ])
 

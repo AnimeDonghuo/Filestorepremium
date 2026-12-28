@@ -23,10 +23,12 @@ async def show_plan_cb(_, query: CallbackQuery):
     settings = await db.get_settings()
     msg = settings.get("plan_msg") or config.DEFAULT_PLAN_MSG
     pic = settings.get("plan_pic") or ""
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("Send Payment Screenshot", callback_data="send_payment_ss")],
-        [InlineKeyboardButton("Close", callback_data="close_msg")],
-    ])
+    rows = []
+    if settings.get("stars_invoice_enabled"):
+        rows.append([InlineKeyboardButton("Pay with TG Stars (Instant)", callback_data="stars_menu")])
+    rows.append([InlineKeyboardButton("Send Payment Screenshot (UPI / Stars)", callback_data="send_payment_ss")])
+    rows.append([InlineKeyboardButton("Close", callback_data="close_msg")])
+    kb = InlineKeyboardMarkup(rows)
     if pic:
         await query.message.reply_photo(pic, caption=msg, reply_markup=kb)
     else:
