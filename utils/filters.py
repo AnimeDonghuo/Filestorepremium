@@ -24,7 +24,7 @@ owner_filter = filters.create(_is_owner)
 
 async def get_missing_fsubs(client: Client, user_id: int) -> list[dict]:
     """Return list of force-sub channels the user has NOT joined/requested yet."""
-    if user_id == config.OWNER_ID or await db.is_admin(user_id):
+    if user_id == config.OWNER_ID:
         return []
     fsubs = await db.get_fsubs()
     missing = []

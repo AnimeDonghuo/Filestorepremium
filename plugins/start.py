@@ -97,7 +97,7 @@ async def start_cmd(client: Client, message: Message):
             await message.reply_text("Post not found or deleted.")
             return
         await db.verify.delete_one({"token": token})
-        await deliver_post(client, message, post)
+        await deliver_post(client, message, post, quality_filter=sess.get("quality_filter") or None)
         return
 
     # Regular file post code
@@ -138,8 +138,7 @@ async def help_cb(client: Client, query: CallbackQuery):
 # ---------- HELP ----------
 async def _help_text(user, query=None) -> str:
     is_owner = user.id == config.OWNER_ID
-    is_admin = is_owner or await db.is_admin(user.id)
-    if is_admin:
+    if is_owner:
         return (
             "<b>📖 Help — Admin</b>\n\n"
             "<b>Posts & Files:</b>\n"
@@ -197,11 +196,10 @@ _START_TIME = time.time()
 @db_guard
 async def status_cmd(_, message: Message):
     is_owner = message.from_user.id == config.OWNER_ID
-    is_admin = is_owner or await db.is_admin(message.from_user.id)
     uptime = int(time.time() - _START_TIME)
     h, rem = divmod(uptime, 3600)
     m, s = divmod(rem, 60)
-    if not (is_owner or is_admin):
+    if not is_owner:
         await message.reply_text(f"<b>✅ Bot Status</b>\n\nUptime: <b>{h}h {m}m {s}s</b>\nAll systems operational.")
         return
     users = await db.count_users()
@@ -329,16 +327,13 @@ async def _search_cb(client: Client, query: CallbackQuery):
 async def profile_cmd(_, message: Message):
     user = message.from_user
     owner = user.id == config.OWNER_ID
-    admin = owner or await db.is_admin(user.id)
     prem = await db.get_premium(user.id)
-    role = "Owner" if owner else ("Admin" if admin else "User")
+    role = "Owner" if owner else "User"
     if prem:
         rem = max(0, prem["expires_at"] - int(time.time()))
         status = f"VIP Active ({format_duration(rem)} left)"
     elif owner:
         status = "Owner — direct access"
-    elif admin:
-        status = "Admin — direct access"
     else:
         status = "Free User"
     await message.reply_text(
@@ -356,11 +351,10 @@ async def profile_cmd(_, message: Message):
 @db_guard
 async def stats_cmd(_, message: Message):
     is_owner = message.from_user.id == config.OWNER_ID
-    is_admin = is_owner or await db.is_admin(message.from_user.id)
     uptime = int(time.time() - _START_TIME)
     h, rem = divmod(uptime, 3600)
     m, s = divmod(rem, 60)
-    if not (is_owner or is_admin):
+    if not is_owner:
         await message.reply_text(f"<b>📊 Bot Statistics</b>\n\n<b>Status:</b> ✅ Online\n<b>Uptime:</b> {h}h {m}m {s}s")
         return
     users = await db.count_users()

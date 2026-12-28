@@ -1,14 +1,14 @@
 from pyrogram import Client, filters
 from pyrogram.types import Message
 from database import db
-from utils.filters import admin_filter
+from utils.filters import owner_filter
 from utils.helpers import slugify
 from utils.guard import db_guard
 
 _PENDING_PIC: dict[int, str] = {}
 
 
-@Client.on_message(filters.command("setpic") & filters.private & admin_filter)
+@Client.on_message(filters.command("setpic") & filters.private & owner_filter)
 @db_guard
 async def setpic_cmd(_, message: Message):
     if len(message.command) < 2:
@@ -25,7 +25,7 @@ async def setpic_cmd(_, message: Message):
     await message.reply_text(f"Now send the poster photo for <b>{name}</b> (or <code>/cancel</code>).")
 
 
-@Client.on_message(filters.photo & filters.private & admin_filter, group=2)
+@Client.on_message(filters.photo & filters.private & owner_filter, group=2)
 @db_guard
 async def catch_pending_pic(_, message: Message):
     uid = message.from_user.id
@@ -37,7 +37,7 @@ async def catch_pending_pic(_, message: Message):
     await message.reply_text(f"Saved pic for <b>{name}</b> (<code>{slug}</code>).")
 
 
-@Client.on_message(filters.command("getpic") & filters.private & admin_filter)
+@Client.on_message(filters.command("getpic") & filters.private & owner_filter)
 @db_guard
 async def getpic_cmd(_, message: Message):
     if len(message.command) < 2:
@@ -56,7 +56,7 @@ async def getpic_cmd(_, message: Message):
         await message.reply_text(cap)
 
 
-@Client.on_message(filters.command("delpic") & filters.private & admin_filter)
+@Client.on_message(filters.command("delpic") & filters.private & owner_filter)
 @db_guard
 async def delpic_cmd(_, message: Message):
     if len(message.command) < 2:
@@ -69,7 +69,7 @@ async def delpic_cmd(_, message: Message):
     )
 
 
-@Client.on_message(filters.command("listpics") & filters.private & admin_filter)
+@Client.on_message(filters.command("listpics") & filters.private & owner_filter)
 @db_guard
 async def listpics_cmd(_, message: Message):
     docs = await db.list_pics(50)
@@ -82,7 +82,7 @@ async def listpics_cmd(_, message: Message):
     await message.reply_text("\n".join(lines))
 
 
-@Client.on_message(filters.command("addalias") & filters.private & admin_filter)
+@Client.on_message(filters.command("addalias") & filters.private & owner_filter)
 @db_guard
 async def addalias_cmd(_, message: Message):
     raw = message.text.split(None, 1)[1] if len(message.command) > 1 else ""
@@ -101,7 +101,7 @@ async def addalias_cmd(_, message: Message):
         await message.reply_text(f"No saved pic found for <b>{main_name.strip()}</b>. Use <code>/setpic</code> first.")
 
 
-@Client.on_message(filters.command("aliases") & filters.private & admin_filter)
+@Client.on_message(filters.command("aliases") & filters.private & owner_filter)
 @db_guard
 async def aliases_cmd(_, message: Message):
     if len(message.command) < 2:
@@ -116,7 +116,7 @@ async def aliases_cmd(_, message: Message):
     await message.reply_text(f"<b>Aliases for {doc['title']}:</b>\n<code>{al}</code>")
 
 
-@Client.on_message(filters.command("delalias") & filters.private & admin_filter)
+@Client.on_message(filters.command("delalias") & filters.private & owner_filter)
 @db_guard
 async def delalias_cmd(_, message: Message):
     raw = message.text.split(None, 1)[1] if len(message.command) > 1 else ""

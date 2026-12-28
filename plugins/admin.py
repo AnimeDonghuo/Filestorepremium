@@ -6,7 +6,7 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, BotCommand, BotCommandScopeDefault, BotCommandScopeChat
 from pyrogram.errors import FloodWait, UserIsBlocked, InputUserDeactivated
 from database import db
-from utils.filters import admin_filter, owner_filter
+from utils.filters import owner_filter
 from utils.helpers import parse_duration
 import config
 from utils.guard import db_guard
@@ -66,41 +66,60 @@ ADMIN_COMMANDS = USER_COMMANDS + [
     BotCommand("pbroadcast", "Broadcast and pin"),
     BotCommand("dbroadcast", "Broadcast with auto-delete"),
     BotCommand("users", "Show user count"),
-    BotCommand("add_admin", "Add admin by user ID"),
-    BotCommand("deladmin", "Remove admin by user ID"),
+    BotCommand("addadmin", "Add admin by user ID"),
+    BotCommand("remadmin", "Remove admin by user ID"),
     BotCommand("admins", "List admins"),
     BotCommand("ban", "Ban a user by ID"),
     BotCommand("unban", "Unban a user by ID"),
     BotCommand("banlist", "List banned users"),
     BotCommand("backup", "Export JSON backup"),
     BotCommand("sync", "Sync bot command menu"),
+    BotCommand("miniapp", "Show the Mini App URL"),
 ]
 
 
 async def sync_bot_commands(client: Client) -> int:
     await client.set_bot_commands(USER_COMMANDS, scope=BotCommandScopeDefault())
-    admins = await db.get_admins() if db else ([config.OWNER_ID] if config.OWNER_ID else [])
-    for aid in admins:
+    if config.OWNER_ID:
         try:
-            await client.set_bot_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=aid))
+            await client.set_bot_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=config.OWNER_ID))
         except Exception:
             pass
     return len(ADMIN_COMMANDS)
 
 
-@Client.on_message(filters.command("sync") & filters.private & admin_filter)
+@Client.on_message(filters.command("sync") & filters.private & owner_filter)
 async def sync_cmd(client: Client, message: Message):
     count = await sync_bot_commands(client)
     await message.reply_text(
         f"Synced <b>{len(USER_COMMANDS)}</b> user commands and <b>{count}</b> admin commands to Telegram menu!"
     )
 
+@Client.on_message(filters.command("miniapp") & filters.private & owner_filter)
+@db_guard
+async def miniapp_cmd(_, message: Message):
+    url = config.MINI_APP_URL
+    if not url or "0.0.0.0" in url:
+        await message.reply_text(
+            "<b>Mini App is not configured.</b>\n\n"
+            "Set the <code>MINI_APP_URL</code> environment variable (and <code>BASE_URL</code>) to your deployed domain, "
+            "e.g. <code>https://your-app.koyeb.app/app</code>, then restart the bot."
+        )
+        return
+    await message.reply_text(
+        "<b>🚀 Mini App URL</b>\n\n"
+        f"<code>{url}</code>\n\n"
+        "<i>Open it in Telegram (or paste into a browser). Posts are visible immediately; opening a post "
+        "or a download link requires watching at least <b>2 ads</b> first.</i>"
+    )
+
+
 @Client.on_message(filters.command("id") & filters.private)
 async def id_cmd(_, message: Message):
     await message.reply_text(f"Your ID: <code>{message.from_user.id}</code>")
 
 
-@Client.on_message(filters.command("commands") & filters.private & admin_filter)
+@Client.on_message(filters.command("commands") & filters.private & owner_filter)
 async def commands_cmd(_, message: Message):
     await message.reply_text(
         "<b>Bot Commands</b>\n\n"
@@ -121,20 +140,20 @@ async def commands_cmd(_, message: Message):
         "<b>Settings:</b>\n"
         "/settings, /shortner, /setads, /dlt_time, /check_dlt_time, /startpic\n\n"
         "<b>Admin & Ban:</b>\n"
-        "/add_admin, /deladmin, /admins, /ban, /unban, /banlist\n"
+        "/addadmin, /remadmin, /admins, /ban, /unban, /banlist\n"
         "/help, /about, /commands, /sync\n"
         "/request, /id"
     )
 
 
-@Client.on_message(filters.command("users") & filters.private & admin_filter)
+@Client.on_message(filters.command("users") & filters.private & owner_filter)
 @db_guard
 async def users_cmd(_, message: Message):
     count = await db.count_users()
     await message.reply_text(f"Total users: <b>{count}</b>")
 
 
-@Client.on_message(filters.command("count") & filters.private & admin_filter)
+@Client.on_message(filters.command("count") & filters.private & owner_filter)
 @db_guard
 async def count_cmd(_, message: Message):
     args = message.command[1:] if len(message.command) > 1 else []
@@ -162,29 +181,29 @@ async def count_cmd(_, message: Message):
 
 
 # ---------- ADMINS ----------
-@Client.on_message(filters.command("add_admin") & filters.private & owner_filter)
+@Client.on_message(filters.command(["add_admin", "addadmin"]) & filters.private & owner_filter)
 @db_guard
 async def add_admin_cmd(_, message: Message):
     if len(message.command) < 2 or not message.command[1].isdigit():
-        await message.reply_text("Usage: <code>/add_admin &lt;user_id&gt;</code>")
+        await message.reply_text("Usage: <code>/addadmin &lt;user_id&gt;</code>")
         return
     uid = int(message.command[1])
     await db.add_admin(uid)
     await message.reply_text(f"Added <code>{uid}</code> as admin.")
 
 
-@Client.on_message(filters.command("deladmin") & filters.private & owner_filter)
+@Client.on_message(filters.command(["deladmin", "remadmin"]) & filters.private & owner_filter)
 @db_guard
 async def del_admin_cmd(_, message: Message):
     if len(message.command) < 2 or not message.command[1].isdigit():
-        await message.reply_text("Usage: <code>/deladmin &lt;user_id&gt;</code>")
+        await message.reply_text("Usage: <code>/remadmin &lt;user_id&gt;</code>")
         return
     uid = int(message.command[1])
     await db.del_admin(uid)
     await message.reply_text(f"Removed <code>{uid}</code> from admins.")
 
 
-@Client.on_message(filters.command("admins") & filters.private & admin_filter)
+@Client.on_message(filters.command("admins") & filters.private & owner_filter)
 @db_guard
 async def list_admins_cmd(_, message: Message):
     admins = await db.get_admins()
@@ -193,7 +212,7 @@ async def list_admins_cmd(_, message: Message):
 
 
 # ---------- BAN / UNBAN ----------
-@Client.on_message(filters.command("ban") & filters.private & admin_filter)
+@Client.on_message(filters.command("ban") & filters.private & owner_filter)
 @db_guard
 async def ban_cmd(_, message: Message):
     if len(message.command) < 2 or not message.command[1].isdigit():
@@ -205,7 +224,7 @@ async def ban_cmd(_, message: Message):
     await message.reply_text(f"Banned <code>{uid}</code>.")
 
 
-@Client.on_message(filters.command("unban") & filters.private & admin_filter)
+@Client.on_message(filters.command("unban") & filters.private & owner_filter)
 @db_guard
 async def unban_cmd(_, message: Message):
     if len(message.command) < 2 or not message.command[1].isdigit():
@@ -216,7 +235,7 @@ async def unban_cmd(_, message: Message):
     await message.reply_text(f"Unbanned <code>{uid}</code>.")
 
 
-@Client.on_message(filters.command("banlist") & filters.private & admin_filter)
+@Client.on_message(filters.command("banlist") & filters.private & owner_filter)
 @db_guard
 async def banlist_cmd(_, message: Message):
     bans = await db.get_banlist()
@@ -270,17 +289,17 @@ async def _del_later(msg: Message, delay: int):
         pass
 
 
-@Client.on_message(filters.command("broadcast") & filters.private & admin_filter)
+@Client.on_message(filters.command("broadcast") & filters.private & owner_filter)
 async def broadcast_cmd(_, message: Message):
     await _run_broadcast(message)
 
 
-@Client.on_message(filters.command("pbroadcast") & filters.private & admin_filter)
+@Client.on_message(filters.command("pbroadcast") & filters.private & owner_filter)
 async def pbroadcast_cmd(_, message: Message):
     await _run_broadcast(message, pin=True)
 
 
-@Client.on_message(filters.command("dbroadcast") & filters.private & admin_filter)
+@Client.on_message(filters.command("dbroadcast") & filters.private & owner_filter)
 async def dbroadcast_cmd(_, message: Message):
     secs = parse_duration(message.command[1]) if len(message.command) > 1 else 3600
     await _run_broadcast(message, delete_after=secs or 3600)

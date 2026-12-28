@@ -40,10 +40,16 @@ async def _auto_delete_later(client: Client, chat_id: int, msg_ids: list[int], n
         pass
 
 
-async def _deliver_post(client: Client, user_id: int, message: Message, post: dict):
+async def _deliver_post(client: Client, user_id: int, message: Message, post: dict, quality_filter: str | None = None):
     settings = await db.get_settings()
     db_ch = post.get("db_channel_id") or await db.get_primary_db_channel()
     msg_ids = post.get("msg_ids") or []
+    if quality_filter:
+        msg_qualities = post.get("msg_qualities") or {}
+        # Only filter when the post actually recorded per-file qualities
+        # (older posts without them fall back to full delivery).
+        if msg_qualities:
+            msg_ids = [mid for mid in msg_ids if str(msg_qualities.get(str(mid), "")) == quality_filter]
     protect = settings.get("protect_content", False)
     hide_cap = settings.get("hide_caption", False)
     custom_cap = settings.get("custom_caption", "")
@@ -108,26 +114,26 @@ async def _send_fsub_prompt(client: Client, message: Message, missing: list[dict
     await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
 
 
-async def _send_verification_menu(client: Client, message: Message, post: dict, state: str, remaining: int, user=None):
+async def _send_verification_menu(client: Client, message: Message, post: dict, state: str, remaining: int, user=None, quality_filter: str | None = None):
     settings = await db.get_settings()
     buttons = []
     if settings.get("shortener_enabled") and settings.get("shortener_url") and settings.get("shortener_api"):
         uid = (user or message.from_user).id
         tok = sign_token(uid, post["code"], "shortener")
-        await db.create_verify_session(tok, uid, post["code"], "shortener")
+        await db.create_verify_session(tok, uid, post["code"], "shortener", quality_filter=quality_filter)
         buttons.append([InlineKeyboardButton("1. Shortener Verification", url=f"{config.BASE_URL}/go/short/{tok}")])
         if settings.get("shortener_tutorial"):
             buttons.append([InlineKeyboardButton("How to Open Shortener", url=settings["shortener_tutorial"])])
     if settings.get("ads_enabled") and settings.get("ads_url"):
         tok = sign_token((user or message.from_user).id, post["code"], "ads")
-        await db.create_verify_session(tok, (user or message.from_user).id, post["code"], "ads")
+        await db.create_verify_session(tok, (user or message.from_user).id, post["code"], "ads", quality_filter=quality_filter)
         ads_count = int(settings.get("ads_count", 2) or 2)
         buttons.append([InlineKeyboardButton(f"2. Watch Ads ({ads_count} Ads)", url=f"{config.BASE_URL}/go/ads/{tok}")])
     if settings.get("plan_enabled"):
         buttons.append([InlineKeyboardButton("3. Show Plan (VIP / No Ads)", callback_data="show_plan")])
 
     if not buttons:
-        await _deliver_post(client, (user or message.from_user).id, message, post)
+        await _deliver_post(client, (user or message.from_user).id, message, post, quality_filter=quality_filter)
         return
 
     if state == "locked_new":
@@ -147,8 +153,12 @@ async def _send_verification_menu(client: Client, message: Message, post: dict, 
     await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
 
 
-async def deliver_post(client: Client, message: Message, post: dict, *, check_delay: bool = False, user=None) -> bool:
-    """Deliver a post to the user. `user` overrides message.from_user (search-callback flow)."""
+async def deliver_post(client: Client, message: Message, post: dict, *, check_delay: bool = False, user=None, quality_filter: str | None = None) -> bool:
+    """Deliver a post to the user. `user` overrides message.from_user (search-callback flow).
+
+    quality_filter: when set, deliver only the files whose stored quality
+    matches (batched posts with mixed qualities).
+    """
     user = user or message.from_user
     if not user:
         return False
@@ -169,9 +179,9 @@ async def deliver_post(client: Client, message: Message, post: dict, *, check_de
         await _send_fsub_prompt(client, message, missing, post.get("code", ""), user=user)
         return False
 
-    # 2. VIP / Admin direct access
-    if user.id == config.OWNER_ID or await db.is_admin(user.id) or await db.is_premium(user.id):
-        await _deliver_post(client, user.id, message, post)
+    # 2. VIP / Owner direct access
+    if user.id == config.OWNER_ID or await db.is_premium(user.id):
+        await _deliver_post(client, user.id, message, post, quality_filter=quality_filter)
         return True
 
     # 3. 0-3h locked -> 3h-20d free -> 20d+ locked
@@ -182,7 +192,7 @@ async def deliver_post(client: Client, message: Message, post: dict, *, check_de
         settings.get("relock_after_days", config.RELOCK_AFTER_DAYS),
     )
     if state == "free":
-        await _deliver_post(client, user.id, message, post)
+        await _deliver_post(client, user.id, message, post, quality_filter=quality_filter)
         return True
-    await _send_verification_menu(client, message, post, state, remaining, user=user)
+    await _send_verification_menu(client, message, post, state, remaining, user=user, quality_filter=quality_filter)
     return True

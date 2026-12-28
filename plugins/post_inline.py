@@ -5,16 +5,38 @@ from pyrogram.types import (
     InlineQuery,
     InlineQueryResultArticle,
     InlineQueryResultCachedPhoto,
+    InlineQueryResultPhoto,
     InputTextMessageContent,
     InlineKeyboardMarkup,
     InlineKeyboardButton,
 )
 from database import db
-from utils.filters import admin_filter
+from utils.filters import owner_filter
 from utils.guard import db_guard
+import config
+
+# Default channel for INLINE results — the link is embedded in the caption
+# so inline users land in that channel (inline mode only).
+INLINE_DEFAULT_CHANNEL_USERNAME = "@Ayu_bots"
+INLINE_DEFAULT_CHANNEL_URL = "https://t.me/+VyE1l3CT45U4ZmU1"
 
 
-@Client.on_message(filters.command(["setpostchnl", "addpostchnl"]) & filters.private & admin_filter)
+def _inline_caption(cap: str) -> str:
+    import re
+    lines = (cap or "").splitlines()
+    while lines and "Powered By" in lines[-1]:
+        lines.pop()
+    inline_cap = "\n".join(lines).strip()
+    inline_cap = (
+        (inline_cap + "\n\n") if inline_cap else ""
+    ) + (
+        f"🔗 <b>Powered By</b> {INLINE_DEFAULT_CHANNEL_USERNAME} — "
+        f"<a href=\"{INLINE_DEFAULT_CHANNEL_URL}\">Join our channel</a>"
+    )
+    return inline_cap
+
+
+@Client.on_message(filters.command(["setpostchnl", "addpostchnl"]) & filters.private & owner_filter)
 @db_guard
 async def set_post_chnl_cmd(client: Client, message: Message):
     if len(message.command) < 2:
@@ -31,7 +53,7 @@ async def set_post_chnl_cmd(client: Client, message: Message):
     await message.reply_text(f"Added post channel: <b>{title}</b> (<code>{cid}</code>)")
 
 
-@Client.on_message(filters.command("delpostchnl") & filters.private & admin_filter)
+@Client.on_message(filters.command("delpostchnl") & filters.private & owner_filter)
 @db_guard
 async def del_post_chnl_cmd(_, message: Message):
     if len(message.command) < 2:
@@ -42,7 +64,7 @@ async def del_post_chnl_cmd(_, message: Message):
     await message.reply_text(f"Removed post channel <code>{cid}</code>.")
 
 
-@Client.on_message(filters.command("listpostchnl") & filters.private & admin_filter)
+@Client.on_message(filters.command("listpostchnl") & filters.private & owner_filter)
 @db_guard
 async def list_post_chnl_cmd(_, message: Message):
     chs = await db.get_post_channels()
@@ -58,8 +80,8 @@ async def list_post_chnl_cmd(_, message: Message):
 @Client.on_callback_query(filters.regex(r"^post_all:(.+)$"))
 @db_guard
 async def post_all_cb(client: Client, query: CallbackQuery):
-    if not await db.is_admin(query.from_user.id):
-        await query.answer("Admin only.", show_alert=True)
+    if query.from_user.id != config.OWNER_ID:
+        await query.answer("Only the owner can post to channels.", show_alert=True)
         return
     code = query.matches[0].group(1)
     post = await db.get_post(code)
@@ -112,12 +134,23 @@ async def inline_post_query(client: Client, query: InlineQuery):
     for p in posts:
         code = p["code"]
         title = p.get("title", "Release")
-        cap = p.get("post_caption") or f"<b>{title}</b>"
+        cap = _inline_caption(p.get("post_caption") or f"<b>{title}</b>")
         link = f"https://t.me/{client.me.username}?start={code}"
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("Download / Watch", url=link)]])
         pic = p.get("post_photo") or ""
 
-        if pic and not pic.startswith("http"):
+        if pic and pic.startswith("http"):
+            # Cover URL — show it as an external photo so the poster renders
+            results.append(
+                InlineQueryResultPhoto(
+                    photo_url=pic,
+                    title=title,
+                    description=f"Code: {code}",
+                    caption=cap,
+                    reply_markup=kb,
+                )
+            )
+        elif pic:
             results.append(
                 InlineQueryResultCachedPhoto(
                     photo_file_id=pic,

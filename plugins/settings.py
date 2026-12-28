@@ -1,7 +1,8 @@
 from pyrogram import Client, filters
 from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from database import db
-from utils.filters import admin_filter
+from utils.filters import owner_filter
+import config
 from utils.helpers import parse_duration, format_duration, md_urls, notify_log_channel
 from utils.guard import db_guard
 
@@ -19,7 +20,7 @@ def _settings_kb(s: dict) -> InlineKeyboardMarkup:
     ])
 
 
-@Client.on_message(filters.command("settings") & filters.private & admin_filter)
+@Client.on_message(filters.command("settings") & filters.private & owner_filter)
 @db_guard
 async def settings_cmd(client: Client, message: Message):
     s = await db.get_settings()
@@ -37,8 +38,8 @@ async def settings_cmd(client: Client, message: Message):
 @Client.on_callback_query(filters.regex(r"^tog:([a-z_]+)$"))
 @db_guard
 async def toggle_setting_cb(client: Client, query: CallbackQuery):
-    if not await db.is_admin(query.from_user.id):
-        await query.answer("Admin only.", show_alert=True)
+    if query.from_user.id != config.OWNER_ID:
+        await query.answer("Only the owner can change settings.", show_alert=True)
         return
     key = query.matches[0].group(1)
     s = await db.get_settings()
@@ -50,7 +51,7 @@ async def toggle_setting_cb(client: Client, query: CallbackQuery):
     await notify_log_channel(client, f"⚙️ <b>Settings toggle</b> — <code>{key}</code> -> {'ON' if new_val else 'OFF'}")
 
 
-@Client.on_message(filters.command("shortner") & filters.private & admin_filter)
+@Client.on_message(filters.command("shortner") & filters.private & owner_filter)
 @db_guard
 async def shortner_cmd(client: Client, message: Message):
     if len(message.command) < 3:
@@ -72,7 +73,7 @@ async def shortner_cmd(client: Client, message: Message):
     await notify_log_channel(client, f"🔗 <b>/shortner</b> — shortener set to <code>{domain}</code>")
 
 
-@Client.on_message(filters.command("setads") & filters.private & admin_filter)
+@Client.on_message(filters.command("setads") & filters.private & owner_filter)
 @db_guard
 async def setads_cmd(client: Client, message: Message):
     if len(message.command) < 2:
@@ -100,7 +101,7 @@ async def setads_cmd(client: Client, message: Message):
     await notify_log_channel(client, f"📺 <b>/setads</b> — ads URL saved: <code>{url}</code>")
 
 
-@Client.on_message(filters.command("dlt_time") & filters.private & admin_filter)
+@Client.on_message(filters.command("dlt_time") & filters.private & owner_filter)
 @db_guard
 async def dlt_time_cmd(client: Client, message: Message):
     if len(message.command) < 2:
@@ -121,7 +122,7 @@ async def dlt_time_cmd(client: Client, message: Message):
     await notify_log_channel(client, f"⏰ <b>/dlt_time</b> — auto-delete set to <b>{format_duration(secs)}</b>")
 
 
-@Client.on_message(filters.command("startpic") & filters.private & admin_filter)
+@Client.on_message(filters.command("startpic") & filters.private & owner_filter)
 @db_guard
 async def startpic_cmd(client: Client, message: Message):
     arg = message.command[1].lower() if len(message.command) > 1 else ""
@@ -182,7 +183,7 @@ async def startpic_cmd(client: Client, message: Message):
     )
 
 
-@Client.on_message(filters.command("check_dlt_time") & filters.private & admin_filter)
+@Client.on_message(filters.command("check_dlt_time") & filters.private & owner_filter)
 @db_guard
 async def check_dlt_time_cmd(client: Client, message: Message):
     s = await db.get_settings()

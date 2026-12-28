@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pyrogram import Client, filters
 from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice, PreCheckoutQuery
 from database import db
-from utils.filters import admin_filter
+from utils.filters import owner_filter
 from utils.helpers import parse_duration, format_duration
 import config
 from utils.guard import db_guard
@@ -191,7 +191,7 @@ async def pay_upi_cb(client: Client, query: CallbackQuery):
     await query.answer()
 
 
-@Client.on_message(filters.command("setupi") & filters.private & admin_filter)
+@Client.on_message(filters.command("setupi") & filters.private & owner_filter)
 @db_guard
 async def setupi_cmd(client: Client, message: Message):
     if len(message.command) < 2:
@@ -344,7 +344,7 @@ async def successful_star_payment(client: Client, message: Message):
 
 
 # ---------- SET PLAN (OWNER) ----------
-@Client.on_message(filters.command("setplan") & filters.private & admin_filter)
+@Client.on_message(filters.command("setplan") & filters.private & owner_filter)
 async def setplan_cmd(_, message: Message):
     uid = message.from_user.id
     _PLAN_SETUP[uid] = {"step": "msg", "plan_msg": "", "durations": None}
@@ -417,7 +417,7 @@ async def plan_confirm_cb(client: Client, query: CallbackQuery):
         await query.message.reply_text(f"⚠️ Couldn't generate the QR ({e}). Send your own QR photo now and I'll save it.")
 
 
-@Client.on_message(filters.private & admin_filter & ~filters.command(["cancel", "skip"]), group=4)
+@Client.on_message(filters.private & owner_filter & ~filters.command(["cancel", "skip"]), group=4)
 @db_guard
 async def catch_plan_setup(client: Client, message: Message):
     uid = message.from_user.id
@@ -523,8 +523,8 @@ async def receive_payment_ss(client: Client, message: Message):
 @Client.on_callback_query(filters.regex(r"^pay_ok:(\d+):(\d+)$"))
 @db_guard
 async def pay_approve_cb(client: Client, query: CallbackQuery):
-    if query.from_user.id != config.OWNER_ID and not await db.is_admin(query.from_user.id):
-        await query.answer("Admin only.", show_alert=True)
+    if query.from_user.id != config.OWNER_ID:
+        await query.answer("Only the owner can approve payments.", show_alert=True)
         return
     target_id = int(query.matches[0].group(1))
     seconds = int(query.matches[0].group(2))
@@ -561,8 +561,8 @@ async def pay_approve_cb(client: Client, query: CallbackQuery):
 @Client.on_callback_query(filters.regex(r"^pay_no:(\d+)$"))
 @db_guard
 async def pay_reject_cb(client: Client, query: CallbackQuery):
-    if query.from_user.id != config.OWNER_ID and not await db.is_admin(query.from_user.id):
-        await query.answer("Admin only.", show_alert=True)
+    if query.from_user.id != config.OWNER_ID:
+        await query.answer("Only the owner can reject payments.", show_alert=True)
         return
     target_id = int(query.matches[0].group(1))
     uid = query.from_user.id
@@ -589,7 +589,7 @@ async def pay_reject_cb(client: Client, query: CallbackQuery):
     await query.answer()
 
 
-@Client.on_message(filters.text & admin_filter & ~filters.command(["cancel", "skip"]), group=6)
+@Client.on_message(filters.text & owner_filter & ~filters.command(["cancel", "skip"]), group=6)
 async def catch_reject_reason(client: Client, message: Message):
     uid = message.from_user.id
     state = _WAITING_REJECT_REASON.get(uid)
@@ -623,7 +623,7 @@ async def catch_reject_reason(client: Client, message: Message):
         pass
 
 
-@Client.on_message(filters.command("cancel") & filters.private & admin_filter)
+@Client.on_message(filters.command("cancel") & filters.private & owner_filter)
 async def cancel_reject_cmd(_, message: Message):
     uid = message.from_user.id
     if uid in _PLAN_SETUP:
@@ -638,7 +638,7 @@ async def cancel_reject_cmd(_, message: Message):
 
 
 # ---------- MANUAL PREMIUM COMMANDS ----------
-@Client.on_message(filters.command("addpremium") & filters.private & admin_filter)
+@Client.on_message(filters.command("addpremium") & filters.private & owner_filter)
 @db_guard
 async def addpremium_cmd(client: Client, message: Message):
     if len(message.command) < 3:
@@ -666,7 +666,7 @@ async def addpremium_cmd(client: Client, message: Message):
     await message.reply_text(f"Added <b>{format_duration(secs)}</b> VIP to <code>{target_id}</code>.\nExpires: {_fmt_exp(new_exp)}")
 
 
-@Client.on_message(filters.command(["delpremium", "remove_premium"]) & filters.private & admin_filter)
+@Client.on_message(filters.command(["delpremium", "remove_premium"]) & filters.private & owner_filter)
 @db_guard
 async def delpremium_cmd(_, message: Message):
     if len(message.command) < 2:
@@ -676,7 +676,7 @@ async def delpremium_cmd(_, message: Message):
     await message.reply_text(f"Removed VIP from <code>{message.command[1]}</code>.")
 
 
-@Client.on_message(filters.command(["premiumusers", "premium_users"]) & filters.private & admin_filter)
+@Client.on_message(filters.command(["premiumusers", "premium_users"]) & filters.private & owner_filter)
 @db_guard
 async def list_premium_cmd(_, message: Message):
     users = await db.list_premium()
@@ -690,7 +690,7 @@ async def list_premium_cmd(_, message: Message):
 
 
 # ---------- REDEEM CODES ----------
-@Client.on_message(filters.command("genpre") & filters.private & admin_filter)
+@Client.on_message(filters.command("genpre") & filters.private & owner_filter)
 @db_guard
 async def genpre_cmd(_, message: Message):
     if len(message.command) < 2:

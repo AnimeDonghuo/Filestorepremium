@@ -472,7 +472,7 @@ class Database:
         return True, "Code redeemed successfully!", new_exp
 
     # ---------- VERIFY SESSIONS ----------
-    async def create_verify_session(self, token: str, user_id: int, post_code: str, mode: str, ttl: int = 1800) -> dict:
+    async def create_verify_session(self, token: str, user_id: int, post_code: str, mode: str, ttl: int = 1800, quality_filter: str | None = None) -> dict:
         from datetime import datetime, timezone, timedelta
         doc = {
             "token": token,
@@ -484,6 +484,7 @@ class Database:
             "started_at": 0,
             "ad_step": 0,
             "verified": False,
+            "quality_filter": quality_filter or "",
             "expires_at": datetime.now(timezone.utc) + timedelta(seconds=ttl),
         }
         await self.verify.insert_one(doc)

@@ -120,6 +120,7 @@ class Bot(Client):
                 await self.set_chat_menu_button(
                     menu_button=MenuButtonWebApp(text="Open Mini App", web_app=WebAppInfo(url=config.MINI_APP_URL))
                 )
+                log.info("Mini App URL: %s", config.MINI_APP_URL)
         except Exception as e:
             log.warning("Menu button setup failed: %s", e)
 

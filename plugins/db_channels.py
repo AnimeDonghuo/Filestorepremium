@@ -1,11 +1,11 @@
 from pyrogram import Client, filters
 from pyrogram.types import Message
 from database import db
-from utils.filters import admin_filter
+from utils.filters import owner_filter
 from utils.guard import db_guard
 
 
-@Client.on_message(filters.command("db") & filters.private & admin_filter)
+@Client.on_message(filters.command("db") & filters.private & owner_filter)
 @db_guard
 async def list_db_cmd(_, message: Message):
     chs = await db.get_db_channels()
@@ -19,7 +19,7 @@ async def list_db_cmd(_, message: Message):
     await message.reply_text("\n".join(lines))
 
 
-@Client.on_message(filters.command(["adddb", "add_db"]) & filters.private & admin_filter)
+@Client.on_message(filters.command(["adddb", "add_db"]) & filters.private & owner_filter)
 @db_guard
 async def add_db_cmd(_, message: Message):
     if len(message.command) < 2:
@@ -32,7 +32,7 @@ async def add_db_cmd(_, message: Message):
     await message.reply_text(f"Added DB channel <code>{cid}</code> ({label}).")
 
 
-@Client.on_message(filters.command(["removedb", "rm_db"]) & filters.private & admin_filter)
+@Client.on_message(filters.command(["removedb", "rm_db"]) & filters.private & owner_filter)
 @db_guard
 async def rm_db_cmd(_, message: Message):
     if len(message.command) < 2:
@@ -42,7 +42,7 @@ async def rm_db_cmd(_, message: Message):
     await db.del_db_channel(cid)
     await message.reply_text(f"Removed DB channel <code>{cid}</code>.")
 
-@Client.on_message(filters.command(["setdb", "set_primary", "setprimary"]) & filters.private & admin_filter)
+@Client.on_message(filters.command(["setdb", "set_primary", "setprimary"]) & filters.private & owner_filter)
 @db_guard
 async def set_db_cmd(_, message: Message):
     if len(message.command) < 2:
