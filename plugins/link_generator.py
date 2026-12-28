@@ -60,6 +60,19 @@ async def _finalize_post(client: Client, message: Message, payload: dict, photo_
     await message.reply_text(caption, reply_markup=kb)
 
 
+async def _channel_powered_by(client: Client, db_channel_id: int) -> str:
+    """Build the '🔗 Powered By @channel' footer — the store channel's username."""
+    fallback = f"@{client.me.username}" if client.me else ""
+    try:
+        ch = await client.get_chat(db_channel_id)
+        username = getattr(ch, "username", None)
+        if username:
+            return f"@{username}"
+        return fallback
+    except Exception:
+        return fallback
+
+
 async def _create_auto_post(client: Client, message: Message, db_channel_id: int, msg_ids: list[int], raw_name: str, ep_override: str = ""):
     base_name = extract_title_name(raw_name)
     season, ep = extract_season_episode(raw_name)
@@ -67,6 +80,7 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
     if ep_override:
         ep = ep_override
     slug = slugify(base_name)
+    powered_by = await _channel_powered_by(client, db_channel_id)
 
     info = await fetch_anime_info(base_name)
     if info:
@@ -74,7 +88,7 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
         title_slug = slugify(title)
         synonyms = [slugify(s) for s in info.get("synonyms", []) if slugify(s)]
         all_aliases = list({slug, title_slug, *synonyms})
-        caption = format_auto_post(info, base_name, season=season, episode=ep, quality=quality)
+        caption = format_auto_post(info, base_name, season=season, episode=ep, quality=quality, powered_by=powered_by)
         pic_doc = await db.find_pic(title_slug, aliases=all_aliases, anilist_id=info.get("anilist_id"))
         cover = info.get("cover", "")
         anilist_id = info.get("anilist_id")
@@ -84,6 +98,8 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
         title_slug = slug
         all_aliases = [slug]
         caption = f"<b>{title}</b>"
+        if powered_by:
+            caption += f"\n\n🔗 <b>Powered By</b> {powered_by}"
         pic_doc = await db.find_pic(slug)
         cover = ""
         anilist_id = None

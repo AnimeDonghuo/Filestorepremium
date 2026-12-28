@@ -20,15 +20,17 @@ def extract_season_episode(raw: str) -> tuple[str, str]:
     season = ""
     ep = ""
 
-    ms = re.search(r"\b(?:season\s*|s)(\d{1,2})\b", s, re.I)
+    ms = re.search(r"(?:season\s*|s)(\d{1,2})(?:\s*e(\d{1,4})(?![\d\-–~]))?", s, re.I)
     if ms:
         season = f"S{int(ms.group(1))}"
+        if ms.group(2):
+            ep = str(int(ms.group(2)))
 
     # Range like 'ep 1 to 5', '1-15', 'EP 06–20', '1~5'
     mr = re.search(r"\b(?:ep(?:isode)?\s*|e)?(\d{1,4})\s*(?:[-–~]|to)\s*(\d{1,4})\b", s, re.I)
     if mr and int(mr.group(2)) > int(mr.group(1)):
         ep = f"{int(mr.group(1))}-{int(mr.group(2))}"
-    else:
+    elif not ep:
         me = re.search(r"\b(?:ep(?:isode)?\s*|e)(\d{1,4})\b", s, re.I)
         if me:
             ep = str(int(me.group(1)))
