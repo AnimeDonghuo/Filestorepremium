@@ -1,0 +1,253 @@
+import asyncio
+import json
+import os
+import time
+from pyrogram import Client, filters
+from pyrogram.types import Message, BotCommand, BotCommandScopeDefault, BotCommandScopeChat
+from pyrogram.errors import FloodWait, UserIsBlocked, InputUserDeactivated
+from database import db
+from utils.filters import admin_filter, owner_filter
+from utils.helpers import parse_duration
+import config
+
+USER_COMMANDS = [
+    BotCommand("start", "Start the bot"),
+    BotCommand("search", "Search donghua posts"),
+    BotCommand("profile", "View your profile & plan"),
+    BotCommand("myplan", "Check your VIP status"),
+    BotCommand("redeem", "Redeem a VIP code"),
+    BotCommand("request", "Request a donghua / anime"),
+    BotCommand("id", "Get your Telegram ID"),
+]
+
+ADMIN_COMMANDS = USER_COMMANDS + [
+    BotCommand("genlink", "Generate single file link"),
+    BotCommand("batch", "Generate batch link"),
+    BotCommand("custom_batch", "Generate custom batch link"),
+    BotCommand("setpic", "Save donghua poster pic"),
+    BotCommand("getpic", "View saved donghua pic"),
+    BotCommand("delpic", "Delete saved donghua pic"),
+    BotCommand("listpics", "List saved donghua pics"),
+    BotCommand("addalias", "Add aliases to a donghua pic"),
+    BotCommand("aliases", "View aliases for a donghua"),
+    BotCommand("delalias", "Remove an alias"),
+    BotCommand("setplan", "Set VIP plan text & UPI QR"),
+    BotCommand("addpremium", "Add VIP to a user"),
+    BotCommand("delpremium", "Remove VIP from a user"),
+    BotCommand("premiumusers", "List active VIP users"),
+    BotCommand("genpre", "Generate VIP redeem codes"),
+    BotCommand("settings", "Open bot settings panel"),
+    BotCommand("shortner", "Configure URL shortener"),
+    BotCommand("setads", "Configure Watch Ads URL"),
+    BotCommand("dlt_time", "Set auto-delete timer"),
+    BotCommand("addchnl", "Add ForceSub channel"),
+    BotCommand("delchnl", "Remove ForceSub channel"),
+    BotCommand("listchnl", "List ForceSub channels"),
+    BotCommand("fsub_mode", "Toggle Request ForceSub mode"),
+    BotCommand("db", "List DB channels"),
+    BotCommand("adddb", "Add DB channel"),
+    BotCommand("removedb", "Remove DB channel"),
+    BotCommand("broadcast", "Broadcast a message"),
+    BotCommand("stats", "View bot statistics"),
+    BotCommand("backup", "Export JSON backup"),
+    BotCommand("sync", "Sync bot command menu"),
+]
+
+
+async def sync_bot_commands(client: Client) -> int:
+    await client.set_bot_commands(USER_COMMANDS, scope=BotCommandScopeDefault())
+    admins = await db.get_admins() if db else ([config.OWNER_ID] if config.OWNER_ID else [])
+    for aid in admins:
+        try:
+            await client.set_bot_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=aid))
+        except Exception:
+            pass
+    return len(ADMIN_COMMANDS)
+
+
+@Client.on_message(filters.command("sync") & filters.private & admin_filter)
+async def sync_cmd(client: Client, message: Message):
+    count = await sync_bot_commands(client)
+    await message.reply_text(
+        f"Synced <b>{len(USER_COMMANDS)}</b> user commands and <b>{count}</b> admin commands to Telegram menu!"
+    )
+
+START_TIME = time.time()
+
+
+@Client.on_message(filters.command("id") & filters.private)
+async def id_cmd(_, message: Message):
+    await message.reply_text(f"Your ID: <code>{message.from_user.id}</code>")
+
+
+@Client.on_message(filters.command("commands") & filters.private & admin_filter)
+async def commands_cmd(_, message: Message):
+    await message.reply_text(
+        "<b>Bot Commands</b>\n\n"
+        "<b>Files & Posts:</b>\n"
+        "/genlink, /batch, /nbatch, /custom_batch, /search\n"
+        "/db, /adddb, /removedb\n\n"
+        "<b>Donghua Pics & Aliases:</b>\n"
+        "/setpic, /getpic, /delpic, /listpics\n"
+        "/addalias, /aliases, /delalias\n\n"
+        "<b>Premium & Codes:</b>\n"
+        "/setplan, /addpremium, /delpremium, /premiumusers\n"
+        "/genpre, /redeem, /profile, /myplan\n\n"
+        "<b>ForceSub & Admin:</b>\n"
+        "/addchnl, /delchnl, /listchnl, /fsub_mode, /delreq\n"
+        "/add_admin, /deladmin, /admins, /ban, /unban, /banlist\n"
+        "/broadcast, /pbroadcast, /dbroadcast\n"
+        "/settings, /shortner, /dlt_time, /check_dlt_time\n"
+        "/users, /stats, /backup, /request, /id"
+    )
+
+
+@Client.on_message(filters.command("users") & filters.private & admin_filter)
+async def users_cmd(_, message: Message):
+    count = await db.count_users()
+    await message.reply_text(f"Total users: <b>{count}</b>")
+
+
+@Client.on_message(filters.command("stats") & admin_filter)
+async def stats_cmd(_, message: Message):
+    uptime = int(time.time() - START_TIME)
+    h, rem = divmod(uptime, 3600)
+    m, s = divmod(rem, 60)
+    users = await db.count_users()
+    posts = await db.count_posts()
+    prems = len(await db.list_premium())
+    await message.reply_text(
+        f"<b>Bot Statistics</b>\n\n"
+        f"<b>Uptime:</b> {h}h {m}m {s}s\n"
+        f"<b>Users:</b> {users}\n"
+        f"<b>Posts:</b> {posts}\n"
+        f"<b>Active VIPs:</b> {prems}"
+    )
+
+
+# ---------- ADMINS ----------
+@Client.on_message(filters.command("add_admin") & filters.private & owner_filter)
+async def add_admin_cmd(_, message: Message):
+    if len(message.command) < 2 or not message.command[1].isdigit():
+        await message.reply_text("Usage: <code>/add_admin &lt;user_id&gt;</code>")
+        return
+    uid = int(message.command[1])
+    await db.add_admin(uid)
+    await message.reply_text(f"Added <code>{uid}</code> as admin.")
+
+
+@Client.on_message(filters.command("deladmin") & filters.private & owner_filter)
+async def del_admin_cmd(_, message: Message):
+    if len(message.command) < 2 or not message.command[1].isdigit():
+        await message.reply_text("Usage: <code>/deladmin &lt;user_id&gt;</code>")
+        return
+    uid = int(message.command[1])
+    await db.del_admin(uid)
+    await message.reply_text(f"Removed <code>{uid}</code> from admins.")
+
+
+@Client.on_message(filters.command("admins") & filters.private & admin_filter)
+async def list_admins_cmd(_, message: Message):
+    admins = await db.get_admins()
+    text = "<b>Admins:</b>\n" + "\n".join(f"• <code>{a}</code>" for a in admins)
+    await message.reply_text(text)
+
+
+# ---------- BAN / UNBAN ----------
+@Client.on_message(filters.command("ban") & filters.private & admin_filter)
+async def ban_cmd(_, message: Message):
+    if len(message.command) < 2 or not message.command[1].isdigit():
+        await message.reply_text("Usage: <code>/ban &lt;user_id&gt; [reason]</code>")
+        return
+    uid = int(message.command[1])
+    reason = " ".join(message.command[2:])
+    await db.ban_user(uid, reason)
+    await message.reply_text(f"Banned <code>{uid}</code>.")
+
+
+@Client.on_message(filters.command("unban") & filters.private & admin_filter)
+async def unban_cmd(_, message: Message):
+    if len(message.command) < 2 or not message.command[1].isdigit():
+        await message.reply_text("Usage: <code>/unban &lt;user_id&gt;</code>")
+        return
+    uid = int(message.command[1])
+    await db.unban_user(uid)
+    await message.reply_text(f"Unbanned <code>{uid}</code>.")
+
+
+@Client.on_message(filters.command("banlist") & filters.private & admin_filter)
+async def banlist_cmd(_, message: Message):
+    bans = await db.get_banlist()
+    if not bans:
+        await message.reply_text("No banned users.")
+        return
+    lines = ["<b>Banned Users:</b>\n"]
+    for b in bans[:50]:
+        lines.append(f"• <code>{b['user_id']}</code> {b.get('reason', '')}")
+    await message.reply_text("\n".join(lines))
+
+
+# ---------- BROADCAST ----------
+async def _run_broadcast(message: Message, pin: bool = False, delete_after: int = 0):
+    if not message.reply_to_message:
+        await message.reply_text("Reply to a message to broadcast it.")
+        return
+    ids = await db.get_all_user_ids()
+    status = await message.reply_text(f"Broadcasting to {len(ids)} users...")
+    sent = failed = 0
+    for uid in ids:
+        try:
+            m = await message.reply_to_message.copy(uid)
+            if pin:
+                try:
+                    await m.pin(disable_notification=True)
+                except Exception:
+                    pass
+            if delete_after > 0:
+                asyncio.create_task(_del_later(m, delete_after))
+            sent += 1
+        except FloodWait as e:
+            await asyncio.sleep(e.value)
+        except (UserIsBlocked, InputUserDeactivated):
+            failed += 1
+        except Exception:
+            failed += 1
+    await status.edit_text(f"Broadcast finished.\nSent: <b>{sent}</b> | Failed: <b>{failed}</b>")
+
+
+async def _del_later(msg: Message, delay: int):
+    await asyncio.sleep(delay)
+    try:
+        await msg.delete()
+    except Exception:
+        pass
+
+
+@Client.on_message(filters.command("broadcast") & filters.private & admin_filter)
+async def broadcast_cmd(_, message: Message):
+    await _run_broadcast(message)
+
+
+@Client.on_message(filters.command("pbroadcast") & filters.private & admin_filter)
+async def pbroadcast_cmd(_, message: Message):
+    await _run_broadcast(message, pin=True)
+
+
+@Client.on_message(filters.command("dbroadcast") & filters.private & admin_filter)
+async def dbroadcast_cmd(_, message: Message):
+    secs = parse_duration(message.command[1]) if len(message.command) > 1 else 3600
+    await _run_broadcast(message, delete_after=secs or 3600)
+
+
+# ---------- BACKUP ----------
+@Client.on_message(filters.command("backup") & filters.private & owner_filter)
+async def backup_cmd(_, message: Message):
+    data = await db.export_backup()
+    path = f"backup_{int(time.time())}.json"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False, default=str)
+    await message.reply_document(path, caption="Bot settings, pics, aliases, and posts backup.")
+    try:
+        os.remove(path)
+    except Exception:
+        pass

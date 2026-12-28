@@ -1,0 +1,143 @@
+import re
+import time
+import hmac
+import hashlib
+import secrets
+from typing import Optional
+import aiohttp
+import config
+
+
+def slugify(text: str) -> str:
+    text = text.lower().strip()
+    text = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "_", text)
+    return text.strip("_")
+
+
+def extract_title_name(raw: str) -> str:
+    """Strip episode, season, resolution, codecs, and release group tags to get base name."""
+    s = re.sub(r"\.[a-z0-9]{2,4}$", "", raw.strip(), flags=re.I)
+    s = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", s)
+    s = re.sub(r"[._]+", " ", s)
+    # Remove season/episode indicators and everything after
+    s = re.sub(
+        r"\b(season\s*\d+|s\d{1,2}(\s*e\d{1,4})?|ep(?:isode)?\s*\d{1,4}|e\d{2,4}|\d{3,4}p|hevc|x26[45]|web-?dl|bluray|dual|hindi|sub|dub|eng)\b.*",
+        "",
+        s,
+        flags=re.I,
+    )
+    # Trailing standalone episode number
+    s = re.sub(r"\s*[-–]\s*\d{1,4}\s*$", "", s)
+    s = re.sub(r"\s+\d{1,4}\s*$", "", s)
+    s = re.sub(r"\s+", " ", s).strip(" -–|:")
+    return s or raw.strip()
+
+
+def parse_duration(text: str) -> Optional[int]:
+    """Parse durations like '1d', '7d', '30d', '100d', '12h', '30m', '1y' into seconds."""
+    m = re.fullmatch(r"\s*(\d+)\s*([smhdwy]|sec|min|hr|hour|day|week|month|year)s?\s*", text.lower())
+    if not m:
+        return None
+    val = int(m.group(1))
+    unit = m.group(2)[0]
+    mult = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "y": 365 * 86400}.get(unit)
+    if text.lower().strip().endswith("month") or text.lower().strip().endswith("months"):
+        mult = 30 * 86400
+    return val * mult if mult else None
+
+
+def format_duration(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    days, rem = divmod(seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    parts = []
+    if days:
+        parts.append(f"{days}d")
+    if hours:
+        parts.append(f"{hours}h")
+    if minutes:
+        parts.append(f"{minutes}m")
+    if not parts:
+        parts.append(f"{secs}s")
+    return " ".join(parts)
+
+
+def parse_plan_durations(plan_msg: str) -> list[dict]:
+    """
+    Auto-extract plan durations from owner's plan message text so Approve buttons
+    always match whatever plans the owner sets (e.g. '1 Day', '7 Days', '30d', '1 Year').
+    """
+    found = []
+    seen = set()
+    pattern = re.compile(
+        r"\b(\d+)\s*(day|days|d|week|weeks|w|month|months|year|years|y|hour|hours|h)\b",
+        re.I,
+    )
+    for m in pattern.finditer(plan_msg):
+        num = int(m.group(1))
+        raw_u = m.group(2).lower()
+        if raw_u.startswith("d"):
+            sec = num * 86400
+            label = f"{num}d"
+        elif raw_u.startswith("w"):
+            sec = num * 7 * 86400
+            label = f"{num}w"
+        elif raw_u.startswith("mo"):
+            sec = num * 30 * 86400
+            label = f"{num}mo"
+        elif raw_u.startswith("y"):
+            sec = num * 365 * 86400
+            label = f"{num}y"
+        elif raw_u.startswith("h"):
+            sec = num * 3600
+            label = f"{num}h"
+        else:
+            continue
+        if sec not in seen and sec > 0:
+            seen.add(sec)
+            found.append({"label": label, "seconds": sec})
+    return found[:6]
+
+
+def sign_token(user_id: int, post_code: str, mode: str) -> str:
+    nonce = secrets.token_hex(6)
+    raw = f"{user_id}:{post_code}:{mode}:{nonce}"
+    sig = hmac.new(config.SECRET_KEY.encode(), raw.encode(), hashlib.sha256).hexdigest()[:12]
+    return f"{nonce}_{sig}"
+
+
+def check_access_window(uploaded_at: int, free_after_hours: float = 3.0, relock_after_days: float = 20.0) -> tuple[str, int]:
+    """
+    Returns (state, remaining_seconds_until_free):
+      - 'locked_new': 0 to free_after_hours (verification required, shows countdown)
+      - 'free': free_after_hours to relock_after_days (free for everyone)
+      - 'locked_old': after relock_after_days (re-locked behind verification)
+    """
+    now = int(time.time())
+    age = max(0, now - uploaded_at)
+    free_at = int(free_after_hours * 3600)
+    relock_at = int(relock_after_days * 86400)
+    if age < free_at:
+        return "locked_new", free_at - age
+    if age < relock_at:
+        return "free", 0
+    return "locked_old", 0
+
+
+async def shorten_url(api_domain: str, api_key: str, target_url: str) -> Optional[str]:
+    """Call standard link shortener API (ShrinkMe/GPLinks/Droplink/etc.)."""
+    domain = api_domain.strip().removeprefix("https://").removeprefix("http://").strip("/")
+    if not domain or not api_key:
+        return None
+    endpoint = f"https://{domain}/api"
+    params = {"api": api_key, "url": target_url}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.get(endpoint, params=params) as resp:
+                data = await resp.json(content_type=None)
+                if isinstance(data, dict):
+                    return data.get("shortenedUrl") or data.get("short_url") or data.get("url")
+    except Exception:
+        return None
+    return None

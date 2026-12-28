@@ -1,0 +1,102 @@
+from pyrogram import Client, filters
+from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from database import db
+from utils.filters import admin_filter
+from utils.helpers import parse_duration, format_duration
+
+
+def _settings_kb(s: dict) -> InlineKeyboardMarkup:
+    on = lambda k: "ON" if s.get(k) else "OFF"
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(f"Shortener: {on('shortener_enabled')}", callback_data="tog:shortener_enabled"),
+         InlineKeyboardButton(f"Watch Ads: {on('ads_enabled')}", callback_data="tog:ads_enabled")],
+        [InlineKeyboardButton(f"Show Plan: {on('plan_enabled')}", callback_data="tog:plan_enabled"),
+         InlineKeyboardButton(f"Protect Content: {on('protect_content')}", callback_data="tog:protect_content")],
+        [InlineKeyboardButton(f"Hide Caption: {on('hide_caption')}", callback_data="tog:hide_caption")],
+        [InlineKeyboardButton("Close", callback_data="close_msg")],
+    ])
+
+
+@Client.on_message(filters.command("settings") & filters.private & admin_filter)
+async def settings_cmd(_, message: Message):
+    s = await db.get_settings()
+    text = (
+        "<b>Bot Settings Panel</b>\n\n"
+        f"• Auto-Delete: <b>{format_duration(s.get('auto_delete', 0)) if s.get('auto_delete') else 'OFF'}</b>\n"
+        f"• Shortener URL: <code>{s.get('shortener_url') or 'Not set'}</code>\n"
+        f"• Ads URL: <code>{s.get('ads_url') or 'Not set'}</code>\n"
+        f"• Free Window: <b>{s.get('free_after_hours', 3)}h → {s.get('relock_after_days', 20)}d</b>\n\n"
+        "Tap any button below to toggle:"
+    )
+    await message.reply_text(text, reply_markup=_settings_kb(s))
+
+
+@Client.on_callback_query(filters.regex(r"^tog:([a-z_]+)$"))
+async def toggle_setting_cb(_, query: CallbackQuery):
+    if not await db.is_admin(query.from_user.id):
+        await query.answer("Admin only.", show_alert=True)
+        return
+    key = query.matches[0].group(1)
+    s = await db.get_settings()
+    new_val = not bool(s.get(key))
+    await db.update_settings(**{key: new_val})
+    s[key] = new_val
+    await query.message.edit_reply_markup(_settings_kb(s))
+    await query.answer(f"{key} -> {'ON' if new_val else 'OFF'}")
+
+
+@Client.on_message(filters.command("shortner") & filters.private & admin_filter)
+async def shortner_cmd(_, message: Message):
+    if len(message.command) < 3:
+        await message.reply_text(
+            "Usage: <code>/shortner &lt;domain&gt; &lt;api_key&gt; [tutorial_url]</code>\n"
+            "Example: <code>/shortner shrinkme.io YOUR_API_KEY https://t.me/yourtut</code>"
+        )
+        return
+    domain = message.command[1]
+    api_key = message.command[2]
+    tut = message.command[3] if len(message.command) > 3 else ""
+    await db.update_settings(
+        shortener_url=domain,
+        shortener_api=api_key,
+        shortener_tutorial=tut,
+        shortener_enabled=True,
+    )
+    await message.reply_text(f"Shortener configured and enabled: <code>{domain}</code>")
+
+
+@Client.on_message(filters.command("setads") & filters.private & admin_filter)
+async def setads_cmd(_, message: Message):
+    if len(message.command) < 2:
+        await message.reply_text("Usage: <code>/setads https://your-monetag-smartlink</code>")
+        return
+    url = message.command[1].strip()
+    await db.update_settings(ads_url=url, ads_enabled=True)
+    await message.reply_text(f"Watch Ads URL saved and enabled:\n<code>{url}</code>")
+
+
+@Client.on_message(filters.command("dlt_time") & filters.private & admin_filter)
+async def dlt_time_cmd(_, message: Message):
+    if len(message.command) < 2:
+        await message.reply_text("Usage: <code>/dlt_time &lt;duration e.g. 10m, 1h, 0&gt;</code>")
+        return
+    raw = message.command[1].strip()
+    if raw == "0":
+        await db.update_settings(auto_delete=0)
+        await message.reply_text("Auto-delete disabled.")
+        return
+    secs = parse_duration(raw)
+    if secs is None:
+        await message.reply_text("Invalid duration. Examples: <code>10m</code>, <code>1h</code>, <code>0</code>")
+        return
+    await db.update_settings(auto_delete=secs)
+    await message.reply_text(f"Auto-delete timer set to <b>{format_duration(secs)}</b>.")
+
+
+@Client.on_message(filters.command("check_dlt_time") & filters.private & admin_filter)
+async def check_dlt_time_cmd(_, message: Message):
+    s = await db.get_settings()
+    ad = s.get("auto_delete", 0)
+    await message.reply_text(
+        f"Auto-delete: <b>{format_duration(ad) if ad else 'Disabled'}</b>"
+    )
