@@ -26,26 +26,57 @@ class Bot(Client):
         )
         self._web_runner: web.AppRunner | None = None
         self._reminder_task: asyncio.Task | None = None
+        self._db_health_task: asyncio.Task | None = None
+        self._db_ok: bool = True
+
+    async def _start_web(self):
+        """Start the aiohttp health/verification server.
+
+        This MUST come before anything that can raise (Telegram auth or Mongo),
+        otherwise the platform's health check fails and the host restarts the
+        app in a loop (which is what caused the Telegram 420 FloodWait).
+        """
+        try:
+            app = create_web_app(lambda: getattr(self.me, "username", None) or "bot")
+            self._web_runner = web.AppRunner(app)
+            await self._web_runner.setup()
+            site = web.TCPSite(self._web_runner, "0.0.0.0", config.PORT)
+            await site.start()
+            log.info("Web server listening on 0.0.0.0:%s", config.PORT)
+        except Exception as e:
+            log.warning("Web server failed to start: %s", e)
 
     async def start(self, *, use_qr=False, except_ids=None):
+        # 1. Health-check server first — the platform sees a live service.
+        await self._start_web()
+
+        # 2. Authenticate with Telegram. Genuine auth problems (bad token,
+        #    Telegram flood-wait) must still crash the app — Koyeb/Render will
+        #    restart it, which is the correct semantic.
         await super().start(use_qr=use_qr, except_ids=except_ids)
         me = await self.get_me()
         self.me = me
         log.info("Bot started as @%s (id=%s)", me.username, me.id)
 
+        # 3. MongoDB — best effort, NEVER crash the bot over it.
         if db is None:
-            raise RuntimeError("DB_URI is not set in environment variables.")
-        await db.init_indexes()
+            log.error("DB_URI is not set in environment variables — database features unavailable.")
+        else:
+            try:
+                await db.init_indexes()
+                log.info("MongoDB indexes ready")
+            except Exception as e:
+                # Degraded mode: keep running so health checks pass; a background
+                # loop retries in case Atlas/Koyeb networking recovers.
+                log.error(
+                    "MongoDB unreachable at startup (%s) — running in degraded mode. "
+                    "Check Atlas Network Access (0.0.0.0/0) and DB_URI.",
+                    e,
+                )
+                self._db_ok = False
+                self._db_health_task = asyncio.create_task(self._db_health_loop())
 
-        # Start aiohttp health check + verification server for Koyeb / Render free tier
-        app = create_web_app(lambda: self.me.username)
-        self._web_runner = web.AppRunner(app)
-        await self._web_runner.setup()
-        site = web.TCPSite(self._web_runner, "0.0.0.0", config.PORT)
-        await site.start()
-        log.info("Web server listening on 0.0.0.0:%s", config.PORT)
-
-        # Auto-sync Telegram command menu buttons
+        # 4. Auto-sync Telegram command menu buttons
         try:
             from plugins.admin import sync_bot_commands
             await sync_bot_commands(self)
@@ -53,15 +84,33 @@ class Bot(Client):
         except Exception as e:
             log.warning("Command sync error: %s", e)
 
-        # Lightweight 24h VIP expiry reminder loop
+        # 5. Lightweight 24h VIP expiry reminder loop + DB health retry loop
         self._reminder_task = asyncio.create_task(self._expiry_reminder_loop())
 
     async def stop(self, *args):
-        if self._reminder_task:
-            self._reminder_task.cancel()
+        for task in (self._reminder_task, self._db_health_task):
+            if task:
+                task.cancel()
+                try:
+                    await task
+                except Exception:
+                    pass
         if self._web_runner:
             await self._web_runner.cleanup()
         await super().stop(*args)
+
+    async def _db_health_loop(self):
+        """Retry MongoDB connectivity periodically (self-heals transient failures)."""
+        for attempt in range(30):
+            try:
+                await asyncio.sleep(20)
+                await db.users.count_documents({})
+                log.info("MongoDB connection recovered")
+                self._db_ok = True
+                return
+            except Exception:
+                continue
+        log.error("MongoDB still unreachable after retries — check DB_URI / Atlas Network Access.")
 
     async def _expiry_reminder_loop(self):
         while True:
