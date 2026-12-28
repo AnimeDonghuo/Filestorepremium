@@ -1,3 +1,4 @@
+import asyncio
 import re
 from pyrogram import Client, filters
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
@@ -21,12 +22,17 @@ def _extract_msg_id(text: str) -> int | None:
 
 
 def _get_media_name(msg: Message) -> str:
+    # Prefer the real description/caption — it carries the anime name,
+    # season and episode. Fall back to the filename only when there is none.
+    cap = (msg.caption or "").strip()
+    if cap:
+        return cap.splitlines()[0]
     if msg.document and msg.document.file_name:
         return msg.document.file_name
     if msg.video and msg.video.file_name:
         return msg.video.file_name
-    if msg.caption:
-        return msg.caption.splitlines()[0]
+    if msg.audio and msg.audio.file_name:
+        return msg.audio.file_name
     return "Untitled Release"
 
 
@@ -73,10 +79,10 @@ async def _channel_powered_by(client: Client, db_channel_id: int) -> str:
         return fallback
 
 
-async def _create_auto_post(client: Client, message: Message, db_channel_id: int, msg_ids: list[int], raw_name: str, ep_override: str = ""):
+async def _create_auto_post(client: Client, message: Message, db_channel_id: int, msg_ids: list[int], raw_name: str, ep_override: str = "", quality_override: str = "", extra_line: str = ""):
     base_name = extract_title_name(raw_name)
     season, ep = extract_season_episode(raw_name)
-    quality = extract_quality(raw_name)
+    quality = quality_override or extract_quality(raw_name)
     if ep_override:
         ep = ep_override
     slug = slugify(base_name)
@@ -115,7 +121,13 @@ async def _create_auto_post(client: Client, message: Message, db_channel_id: int
         "cover": cover,
         "anilist_id": anilist_id,
         "mal_id": mal_id,
+        "season": season,
+        "ep": ep,
+        "quality": quality,
     }
+
+    if extra_line:
+        payload["caption"] = (payload["caption"] or "") + "\n" + extra_line
 
     if pic_doc:
         # Auto-merge any newly discovered API synonyms as aliases
@@ -194,13 +206,33 @@ async def batch_cmd(client: Client, message: Message):
         return
     db_ch = await db.get_primary_db_channel()
     msg_ids = list(range(first_id, last_id + 1))
-    first_msg = await client.get_messages(db_ch, first_id)
-    last_msg = await client.get_messages(db_ch, last_id)
-    raw_name = _get_media_name(first_msg) if first_msg else "Batch Release"
-    _, ep1 = extract_season_episode(raw_name)
-    _, ep2 = extract_season_episode(_get_media_name(last_msg) if last_msg else "")
-    ep_range = f"{ep1}-{ep2}" if (ep1 and ep2 and ep1 != ep2) else ep1
-    await _create_auto_post(client, message, db_ch, msg_ids, raw_name, ep_override=ep_range)
+
+    # Speed: ONLY the first file's description is analyzed — other files are
+    # only quality-checked (parallel fetch, no anime-info / no caption build).
+    async def _safe_get(mid):
+        try:
+            m = await client.get_messages(db_ch, mid)
+            return _get_media_name(m) if m else ""
+        except Exception:
+            return ""
+    names = await asyncio.gather(*[_safe_get(mid) for mid in msg_ids])
+    raw_name = names[0] if names and names[0] else "Batch Release"
+    _, ep = extract_season_episode(raw_name)
+
+    # Other files — quality only
+    other_qualities = {extract_quality(n) for n in names[1:] if n and extract_quality(n)}
+    first_q = names[0] and extract_quality(names[0]) or ""
+    if other_qualities and first_q and other_qualities != {first_q}:
+        seen = ", ".join(sorted(other_qualities))
+        extra = f"<b>Other file qualities:</b> {seen}"
+    else:
+        extra = ""
+
+    await _create_auto_post(
+        client, message, db_ch, msg_ids, raw_name,
+        ep_override=ep or None,
+        extra_line=extra,
+    )
 
 
 @Client.on_message(filters.command("custom_batch") & filters.private & admin_filter)
@@ -215,9 +247,28 @@ async def custom_batch_cmd(client: Client, message: Message):
         await message.reply_text("No valid message IDs provided.")
         return
     db_ch = await db.get_primary_db_channel()
-    first_msg = await client.get_messages(db_ch, msg_ids[0])
-    raw_name = _get_media_name(first_msg) if first_msg else "Custom Batch"
-    await _create_auto_post(client, message, db_ch, msg_ids, raw_name)
+    # Only the first file's description is analyzed; the rest are quality-only.
+    async def _safe_get(mid):
+        try:
+            m = await client.get_messages(db_ch, mid)
+            return _get_media_name(m) if m else ""
+        except Exception:
+            return ""
+    names = await asyncio.gather(*[_safe_get(mid) for mid in msg_ids])
+    raw_name = names[0] if names and names[0] else "Custom Batch"
+    _, ep = extract_season_episode(raw_name)
+
+    other_qualities = {extract_quality(n) for n in names[1:] if n and extract_quality(n)}
+    first_q = names[0] and extract_quality(names[0]) or ""
+    extra = ""
+    if other_qualities and first_q and other_qualities != {first_q}:
+        extra = f"<b>Other file qualities:</b> {', '.join(sorted(other_qualities))}"
+
+    await _create_auto_post(
+        client, message, db_ch, msg_ids, raw_name,
+        ep_override=ep or None,
+        extra_line=extra,
+    )
 
 
 @Client.on_message(

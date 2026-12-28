@@ -39,6 +39,164 @@ def _html_page(title: str, body: str) -> web.Response:
     return web.Response(text=html, content_type="text/html")
 
 
+def _mini_app_page(title: str, body: str) -> web.Response:
+    html = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>{title}</title>
+<!-- Monetag Mini App SDK - zone 12589689 (Rewarded Interstitial/Popup, In-app Interstitial) -->
+<script src='//libtl.com/sdk.js' data-zone='12589689' data-sdk='show_12589689'></script>
+<style>
+  *{{box-sizing:border-box}}
+  body{{margin:0;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;
+        min-height:100vh}}
+  .wrap{{max-width:520px;margin:0 auto;padding:18px 14px 90px;min-height:100vh;display:flex;flex-direction:column}}
+  header{{display:flex;align-items:center;gap:12px;margin-bottom:14px}}
+  .logo{{width:46px;height:46px;border-radius:14px;background:linear-gradient(135deg,#2563eb,#7c3aed);
+         display:flex;align-items:center;justify-content:center;font-size:1.5rem;flex:none}}
+  header h1{{font-size:1.15rem;margin:0;line-height:1.2}}
+  header p{{margin:2px 0 0;color:#94a3b8;font-size:.75rem}}
+  .search{{position:relative;margin-bottom:12px}}
+  .search input{{width:100%;padding:12px 14px;border-radius:12px;border:1px solid #334155;background:#1e293b;
+                 color:#e2e8f0;font-size:.95rem;outline:none}}
+  .search input:focus{{border-color:#3b82f6}}
+  .search button{{position:absolute;right:6px;top:6px;background:#3b82f6;border:none;color:#fff;
+                  padding:9px 14px;border-radius:9px;font-weight:700;cursor:pointer;font-size:.8rem}}
+  .stats{{display:flex;gap:8px;margin-bottom:12px}}
+  .stat{{flex:1;background:#1e293b;border:1px solid #334155;border-radius:12px;padding:10px 6px;text-align:center}}
+  .stat b{{display:block;font-size:1.05rem;color:#93c5fd}}
+  .stat span{{font-size:.68rem;color:#94a3b8;text-transform:uppercase;letter-spacing:.05em}}
+  .grid{{display:flex;flex-direction:column;gap:10px}}
+  .card-item{{display:block;background:#1e293b;border:1px solid #334155;border-radius:14px;padding:12px 14px;
+              text-decoration:none;color:#e2e8f0;transition:border-color .15s, transform .12s}}
+  .card-item:active{{transform:scale(.985)}}
+  .card-item:hover{{border-color:#3b82f6}}
+  .card-item h3{{margin:0 0 4px;font-size:.95rem;line-height:1.35}}
+  .card-item .meta{{display:flex;align-items:center;gap:8px;color:#94a3b8;font-size:.74rem;flex-wrap:wrap}}
+  .pill{{background:#0f172a;border:1px solid #334155;border-radius:999px;padding:1px 9px;font-size:.68rem;color:#c4b5fd}}
+  .empty{{text-align:center;color:#94a3b8;padding:36px 10px;border:1px dashed #334155;border-radius:14px}}
+  .btn-ad{{position:fixed;left:50%;transform:translateX(-50%);bottom:14px;background:#10b981;color:#04120a;
+           border-radius:14px;padding:12px 22px;font-weight:800;font-size:.9rem;border:none;cursor:pointer;
+           box-shadow:0 10px 30px rgba(16,185,129,.35);z-index:10}}
+  footer{{margin-top:auto;padding-top:16px;text-align:center;color:#64748b;font-size:.68rem}}
+  #view-status{{text-align:center;color:#64748b;font-size:.7rem;margin-bottom:8px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">🎬</div>
+    <div><h1>{title}</h1><p>Search donghua &amp; anime</p></div>
+  </header>
+  <div class="search"><input id="q" type="search" placeholder="Search donghua name…" autocomplete="off">
+    <button id="go">Go</button></div>
+  <div class="stats">
+    <div class="stat"><b id="s-views">–</b><span>Views</span></div>
+    <div class="stat"><b id="s-conv">–</b><span>Ad Conv.</span></div>
+    <div class="stat"><b id="s-posts">–</b><span>Posts</span></div>
+  </div>
+  <div id="view-status">Recording view…</div>
+  <div class="grid" id="grid"></div>
+  <footer>Powered by File Store Premium · Telegram Mini App · <b>Monetag</b> monetization</footer>
+</div>
+<button class="btn-ad" id="adBtn">📺 Watch Ad</button>
+<script>
+(function(){{
+  var theGrid = document.getElementById('grid');
+  var q = document.getElementById('q');
+  var statusEl = document.getElementById('view-status');
+
+  function postJSON(path, payload){{
+    return fetch(path, {{method:'POST', headers:{{'Content-Type':'application/json'}},
+      body: JSON.stringify(payload || {{}})}}).then(function(r){{ return r.json().catch(function(){{ return {{}}; }}); }})
+      .catch(function(){{ return {{}}; }});
+  }}
+
+  // ---- page view (recorded server-side so views count) ----
+  postJSON('/api/app/view', {{detail:'mini_app_open'}}).then(function(){{
+    statusEl.textContent = 'View recorded ✓';
+  }});
+
+  // ---- search posts ----
+  function esc(s){{
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){{
+      return {{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c];
+    }});
+  }}
+
+  function render(list){{
+    if(!list || !list.length){{
+      theGrid.innerHTML = '<div class="empty">No posts found. Try a different search.</div>';
+      return;
+    }}
+    theGrid.innerHTML = list.map(function(p){{
+      var sub = p.season || ''; var ep = p.ep || '';
+      var epTxt = sub && ep ? sub + ' · E' + ep : (ep ? 'Ep ' + ep : (sub || ''));
+      var meta = [];
+      if(p.quality) meta.push('#' + p.quality);
+      if(epTxt) meta.push(epTxt);
+      return '<a class="card-item" href="' + esc(p.url || '#') + '" target="_blank" rel="noopener">' +
+        '<h3>' + esc(p.title || 'Release') + '</h3>' +
+        '<div class="meta"><span class="pill">' + esc(meta.join(' · ')) + '</span></div></a>';
+    }}).join('');
+  }}
+
+  function loadPosts(query){{
+    var url = '/api/app/posts' + (query ? '?q=' + encodeURIComponent(query) : '');
+    fetch(url).then(function(r){{ return r.json(); }}).then(function(data){{
+      if(data && data.posts) render(data.posts);
+      else render([]);
+    }}).catch(function(){{ render([]); }});
+  }}
+
+  fetch('/api/app/stats').then(function(r){{ return r.json(); }}).then(function(d){{
+    if(d){{
+      document.getElementById('s-views').textContent = d.views ?? '–';
+      document.getElementById('s-conv').textContent = d.conversions ?? '–';
+      document.getElementById('s-posts').textContent = d.posts ?? '–';
+    }}
+  }}).catch(function(){{}});
+
+  q.addEventListener('keydown', function(e){{ if(e.key === 'Enter') runSearch(); }});
+  document.getElementById('go').addEventListener('click', runSearch);
+  function runSearch(){{ loadPosts(q.value.trim()); }}
+
+  loadPosts('');
+
+  // ---- Monetag SDK activation (rewarded / in-app interstitial) ----
+  // The SDK script above registers the zone. The SDK exposes a global named
+  // after data-sdk; call it defensively so the app keeps working without it.
+  function showSdkAd(){{
+    try{{
+      var fn = window.show_12589689;
+      if (typeof fn === 'function') {{ fn(); return true; }}
+    }}catch(e){{}}
+    try{{
+      var fn2 = (window.Monetag && window.Monetag.show_12589689);
+      if (typeof fn2 === 'function') {{ fn2(); return true; }}
+    }}catch(e){{}}
+    return false;
+  }}
+
+  document.getElementById('adBtn').addEventListener('click', async function(){{
+    var btn = this;
+    btn.disabled = true; btn.textContent = 'Loading…';
+    var showed = showSdkAd();
+    // Record the conversion either way so views/conversions track in-app.
+    await postJSON('/api/app/conversion', {{detail:'monetag_ad', sdk_shown: showed ? 1 : 0}});
+    btn.textContent = showed ? 'Ad shown ✓' : 'Ad not available';
+    setTimeout(function(){{ btn.disabled = false; btn.textContent = '📺 Watch Ad'; }}, 4000);
+  }});
+}})();
+</script>
+</body>
+</html>"""
+    return web.Response(text=html, content_type="text/html")
+
+
 def create_web_app(bot_username_getter) -> web.Application:
     app = web.Application()
 
@@ -172,7 +330,72 @@ def create_web_app(bot_username_getter) -> web.Application:
             await db.inc_verify_count(sess["post_code"])
         raise web.HTTPFound(f"/go/ads/{token}")
 
+    # ---------- MINI APP ----------
+
+    async def app_page(_request: web.Request):
+        return _mini_app_page("File Store Premium", "")
+
+    async def app_posts(request: web.Request):
+        q = (request.query.get("q") or "").strip()
+        limit = min(30, int(request.query.get("limit", 20) or 20))
+        try:
+            if q:
+                posts = await db.search_posts(q, limit=limit)
+            else:
+                cursor = db.posts.find({}).sort("uploaded_at", -1).limit(limit)
+                posts = [p async for p in cursor]
+        except Exception:
+            posts = []
+        username = bot_username_getter()
+        items = []
+        for p in posts:
+            code = p.get("code", "")
+            items.append({
+                "title": p.get("title") or "Release",
+                "season": p.get("season") or "",
+                "ep": p.get("ep") or "",
+                "quality": p.get("quality") or "",
+                "url": f"https://t.me/{username}?start={code}" if code else "",
+            })
+        return web.json_response({"posts": items})
+
+    async def app_view(request: web.Request):
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        try:
+            await db.record_mini_app_view("view", str(payload.get("detail", "mini_app_open"))[:80])
+        except Exception:
+            pass
+        return web.json_response({"status": "ok"})
+
+    async def app_conversion(request: web.Request):
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        try:
+            await db.record_mini_app_view("conversion", str(payload.get("detail", "monetag_ad"))[:80])
+        except Exception:
+            pass
+        return web.json_response({"status": "ok"})
+
+    async def app_stats(_request: web.Request):
+        try:
+            stats = await db.mini_app_stats()
+            posts_count = await db.count_posts()
+        except Exception:
+            stats = {"views": 0, "conversions": 0}
+            posts_count = 0
+        return web.json_response({"views": stats["views"], "conversions": stats["conversions"], "posts": posts_count})
+
     app.router.add_get("/", health)
+    app.router.add_get("/app", app_page)
+    app.router.add_get("/api/app/posts", app_posts)
+    app.router.add_post("/api/app/view", app_view)
+    app.router.add_post("/api/app/conversion", app_conversion)
+    app.router.add_get("/api/app/stats", app_stats)
     app.router.add_get("/go/short/{token}", go_short)
     app.router.add_get("/cb/short/{token}", cb_short)
     app.router.add_get("/go/ads/{token}", go_ads)

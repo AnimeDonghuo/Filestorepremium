@@ -33,6 +33,9 @@ def _public_base_url() -> str:
 BASE_URL = _public_base_url()
 SECRET_KEY = os.environ.get("SECRET_KEY", "") or secrets.token_hex(32)
 
+# Mini App (Telegram Web App) served by the web server — opens the catalogue UI.
+MINI_APP_URL = os.environ.get("MINI_APP_URL", "").strip() or f"{BASE_URL}/app"
+
 WORKERS = int(os.environ.get("WORKERS", "4"))
 MIN_SHORTENER_SECONDS = int(os.environ.get("MIN_SHORTENER_SECONDS", "10"))
 FREE_AFTER_HOURS = float(os.environ.get("FREE_AFTER_HOURS", "3"))

@@ -1,138 +1,54 @@
-import asyncio
 import random
 import time
 from pyrogram import Client, filters
-from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from database import db
-from utils.filters import get_missing_fsubs
-from utils.helpers import check_access_window, format_duration, sign_token
+from utils.helpers import format_duration
+from utils.delivery import deliver_post
 import config
 from utils.guard import db_guard
 
 _SEARCH_COOLDOWN: dict[int, float] = {}
+_SEARCH_STATE: dict[int, dict] = {}
+_PAGE_SIZE = 5
 
 
-async def _send_fsub_prompt(client: Client, message: Message, missing: list[dict], start_arg: str):
-    settings = await db.get_settings()
-    buttons = []
-    for ch in missing:
-        cid = ch["channel_id"]
-        title = ch.get("title") or "Join Channel"
-        try:
-            if ch.get("request_mode"):
-                invite = await client.create_chat_invite_link(cid, creates_join_request=True)
-            else:
-                invite = await client.create_chat_invite_link(cid)
-            url = invite.invite_link
-        except Exception:
-            url = f"https://t.me/c/{str(cid).removeprefix('-100')}"
-        buttons.append([InlineKeyboardButton(f"Join {title}", url=url)])
-    buttons.append([InlineKeyboardButton("Try Again", url=f"https://t.me/{client.me.username}?start={start_arg}")])
-
-    text = settings.get("fsub_msg") or config.DEFAULT_FSUB_MSG
-    pic = settings.get("fsub_pic") or ""
-    if pic:
-        try:
-            await message.reply_photo(pic, caption=text, reply_markup=InlineKeyboardMarkup(buttons))
-            return
-        except Exception:
-            pass
-    await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
+def _start_text(user, is_owner: bool) -> str:
+    greeting = "👑 Welcome back, <b>Owner</b>" if is_owner else f"✨ Welcome, {user.mention}"
+    body = (
+        f"<b>━━━━━━━━━━━━━━━━━━━</b>\n"
+        f"<b>✨ FILE STORE PREMIUM</b>\n"
+        f"<b>━━━━━━━━━━━━━━━━━━━</b>\n\n"
+        f"{greeting}\n\n"
+        "<b>Your permanent donghua & anime file store.</b>\n"
+        "Files never expire on your side — tap any link from our channel "
+        "to get your file instantly.\n\n"
+        "📌 <b>Why this store?</b>\n"
+        "• 🔒 <b>Permanent storage</b> for every release\n"
+        "• 📺 <b>Auto-post</b> with cover art, synopsis & quality\n"
+        "• ⭐️ <b>VIP plans</b> — zero ads, instant access\n"
+        "• 🔍 <b>Fast search</b> by anime / donghua name\n\n"
+        "🚀 <b>Mini App</b> — tap below to open the catalogue UI\n\n"
+        "👇 <i>Tap any button below to get started.</i>"
+    )
+    return body
 
 
-async def _deliver_post(client: Client, user_id: int, message: Message, post: dict):
-    settings = await db.get_settings()
-    db_ch = post.get("db_channel_id") or await db.get_primary_db_channel()
-    msg_ids = post.get("msg_ids") or []
-    protect = settings.get("protect_content", False)
-    hide_cap = settings.get("hide_caption", False)
-    custom_cap = settings.get("custom_caption", "")
-    btn_name = settings.get("button_name", "")
-    btn_url = settings.get("button_url", "")
-    kb = InlineKeyboardMarkup([[InlineKeyboardButton(btn_name, url=btn_url)]]) if (btn_name and btn_url) else None
-
-    sent_ids = []
-    for mid in msg_ids:
-        try:
-            src = await client.get_messages(db_ch, mid)
-            if not src or src.empty:
-                continue
-            cap = None if hide_cap else (custom_cap or (src.caption.html if src.caption else None))
-            copied = await src.copy(
-                chat_id=user_id,
-                caption=cap,
-                protect_content=protect,
-                reply_markup=kb,
-            )
-            sent_ids.append(copied.id)
-        except Exception:
-            continue
-
-    await db.inc_post_views(post["code"])
-    auto_del = int(settings.get("auto_delete") or 0)
-    if auto_del > 0 and sent_ids:
-        note = await message.reply_text(
-            f"<b>Note:</b> These files will be automatically deleted in <b>{format_duration(auto_del)}</b> to prevent copyright issues."
-        )
-        asyncio.create_task(_auto_delete_later(client, user_id, sent_ids, note.id, post["code"], auto_del))
-
-
-async def _auto_delete_later(client: Client, chat_id: int, msg_ids: list[int], note_id: int, code: str, delay: int):
-    await asyncio.sleep(delay)
-    for mid in msg_ids:
-        try:
-            await client.delete_messages(chat_id, mid)
-        except Exception:
-            pass
-    try:
-        await client.edit_message_text(
-            chat_id,
-            note_id,
-            "<b>Previous file(s) were deleted.</b>\nTap below to retrieve them again.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("Get File Again", url=f"https://t.me/{client.me.username}?start={code}")]
-            ]),
-        )
-    except Exception:
-        pass
-
-
-async def _send_verification_menu(client: Client, message: Message, post: dict, state: str, remaining: int):
-    settings = await db.get_settings()
-    buttons = []
-    if settings.get("shortener_enabled") and settings.get("shortener_url") and settings.get("shortener_api"):
-        tok = sign_token(message.from_user.id, post["code"], "shortener")
-        await db.create_verify_session(tok, message.from_user.id, post["code"], "shortener")
-        buttons.append([InlineKeyboardButton("1. Shortener Verification", url=f"{config.BASE_URL}/go/short/{tok}")])
-        if settings.get("shortener_tutorial"):
-            buttons.append([InlineKeyboardButton("How to Open Shortener", url=settings["shortener_tutorial"])])
-    if settings.get("ads_enabled") and settings.get("ads_url"):
-        tok = sign_token(message.from_user.id, post["code"], "ads")
-        await db.create_verify_session(tok, message.from_user.id, post["code"], "ads")
-        ads_count = int(settings.get("ads_count", 2) or 2)
-        buttons.append([InlineKeyboardButton(f"2. Watch Ads ({ads_count} Ads)", url=f"{config.BASE_URL}/go/ads/{tok}")])
-    if settings.get("plan_enabled"):
-        buttons.append([InlineKeyboardButton("3. Show Plan (VIP / No Ads)", callback_data="show_plan")])
-
-    if not buttons:
-        await _deliver_post(client, message.from_user.id, message, post)
-        return
-
-    if state == "locked_new":
-        timer_line = (
-            f"\n<b>You are on the Free Plan.</b>\n"
-            f"Wait <b>{format_duration(remaining)}</b> to get this file directly for free, "
-            "complete any option below to unlock now, or buy a <b>VIP Plan</b>."
-        )
-    else:
-        timer_line = (
-            "\n<b>You are on the Free Plan.</b>\n"
-            "<i>This older release requires verification for free users.</i>\n"
-            "Complete any option below or buy a <b>VIP Plan</b> for instant access."
-        )
-
-    text = f"<b>{post.get('title', 'File')}</b>\n{timer_line}"
-    await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
+def _mini_app_button() -> InlineKeyboardMarkup:
+    if not config.MINI_APP_URL or "0.0.0.0" in config.MINI_APP_URL:
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔍 Search Donghua", switch_inline_query_current_chat=""),
+             InlineKeyboardButton("⭐ VIP Plans", callback_data="show_plan")],
+            [InlineKeyboardButton("❓ Help", callback_data="help_btn"),
+             InlineKeyboardButton("ℹ️ About", callback_data="about_bot")],
+        ])
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🚀 Open Mini App", web_app=WebAppInfo(url=config.MINI_APP_URL))],
+        [InlineKeyboardButton("🔍 Search Donghua", switch_inline_query_current_chat=""),
+         InlineKeyboardButton("⭐ VIP Plans", callback_data="show_plan")],
+        [InlineKeyboardButton("❓ Help", callback_data="help_btn"),
+         InlineKeyboardButton("ℹ️ About", callback_data="about_bot")],
+    ])
 
 
 @Client.on_message(filters.command("start") & filters.private)
@@ -149,14 +65,11 @@ async def start_cmd(client: Client, message: Message):
     args = message.command[1:] if len(message.command) > 1 else []
     if not args:
         settings = await db.get_settings()
-        text = (settings.get("start_msg") or config.DEFAULT_START_MSG).format(
+        is_owner = user.id == config.OWNER_ID
+        text = (settings.get("start_msg") or "").format(
             mention=user.mention, first=user.first_name or "", id=user.id
-        )
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("Search Donghua", switch_inline_query_current_chat=""),
-             InlineKeyboardButton("VIP Plans", callback_data="show_plan")],
-            [InlineKeyboardButton("About", callback_data="about_bot")],
-        ])
+        ) if settings.get("start_msg") else _start_text(user, is_owner)
+        kb = _mini_app_button()
         pics = settings.get("start_pics") or []
         pic = random.choice(pics) if pics else (settings.get("start_pic") or "")
         if pic:
@@ -185,7 +98,7 @@ async def start_cmd(client: Client, message: Message):
             await message.reply_text("Post not found or deleted.")
             return
         await db.verify.delete_one({"token": token})
-        await _deliver_post(client, user.id, message, post)
+        await deliver_post(client, message, post)
         return
 
     # Regular file post code
@@ -194,36 +107,16 @@ async def start_cmd(client: Client, message: Message):
         await message.reply_text("This link is invalid or the file has been removed.")
         return
 
-    # 1. ForceSub check
-    missing = await get_missing_fsubs(client, user.id)
-    if missing:
-        await _send_fsub_prompt(client, message, missing, arg)
-        return
-
-    # 2. VIP / Admin direct access
-    if user.id == config.OWNER_ID or await db.is_admin(user.id) or await db.is_premium(user.id):
-        await _deliver_post(client, user.id, message, post)
-        return
-
-    # 3. 0-3h locked -> 3h-20d free -> 20d+ locked
-    settings = await db.get_settings()
-    state, remaining = check_access_window(
-        post.get("uploaded_at", int(time.time())),
-        settings.get("free_after_hours", config.FREE_AFTER_HOURS),
-        settings.get("relock_after_days", config.RELOCK_AFTER_DAYS),
-    )
-    if state == "free":
-        await _deliver_post(client, user.id, message, post)
-        return
-    await _send_verification_menu(client, message, post, state, remaining)
+    await deliver_post(client, message, post)
 
 
 @Client.on_callback_query(filters.regex("^about_bot$"))
 @db_guard
 async def about_cb(_, query: CallbackQuery):
     settings = await db.get_settings()
+    text = settings.get("about_msg") or config.DEFAULT_ABOUT_MSG
     await query.message.edit_text(
-        settings.get("about_msg") or config.DEFAULT_ABOUT_MSG,
+        text,
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Close", callback_data="close_msg")]]),
     )
 
@@ -236,6 +129,137 @@ async def close_cb(_, query: CallbackQuery):
         await query.answer()
 
 
+@Client.on_callback_query(filters.regex("^help_btn$"))
+@db_guard
+async def help_cb(client: Client, query: CallbackQuery):
+    user = query.from_user
+    await query.message.edit_text(await _help_text(user, query), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Close", callback_data="close_msg")]]))
+
+
+# ---------- HELP ----------
+async def _help_text(user, query=None) -> str:
+    is_owner = user.id == config.OWNER_ID
+    is_admin = is_owner or await db.is_admin(user.id)
+    if is_admin:
+        return (
+            "<b>📖 Help — Admin</b>\n\n"
+            "<b>Posts & Files:</b>\n"
+            "/genlink — generate link from a file reply\n"
+            "/batch — batch link from message range\n"
+            "/custom_batch — custom batch link\n"
+            "/setpic · getpic · delpic · listpics · addalias · aliases · delalias\n\n"
+            "<b>Premium & Codes:</b>\n"
+            "/setplan · /setupi · /addpremium · /delpremium · /premiumusers · /genpre\n\n"
+            "<b>Channels & ForceSub:</b>\n"
+            "/adddb · /setdb · /removedb · /db · /addchnl · /delchnl · /listchnl · /fsub_mode\n\n"
+            "<b>Broadcast & Stats:</b>\n"
+            "/broadcast · /pbroadcast · /dbroadcast\n"
+            "/stats · /status · /users · /count · /backup\n\n"
+            "<b>Settings:</b>\n"
+            "/settings · /shortner · /setads · /dlt_time · /check_dlt_time · /startpic\n\n"
+            "/help — this panel · /commands — full command list\n"
+            "🚀 <b>Open Mini App</b> — the catalogue UI with Monetag monetization"
+        )
+    return (
+        "<b>📖 Help — User</b>\n\n"
+        "/search &lt;name&gt; — find donghua posts\n"
+        "/profile · /myplan — view your role and VIP plan\n"
+        "/redeem &lt;code&gt; — redeem a VIP code\n"
+        "/request — request a donghua/anime\n"
+        "/id — your Telegram ID\n"
+        "/about — see what this bot does\n"
+        "/help — this panel"
+    )
+
+
+@Client.on_message(filters.command("help") & filters.private)
+@db_guard
+async def help_cmd(_, message: Message):
+    await message.reply_text(await _help_text(message.from_user, message), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Close", callback_data="close_msg")]]))
+
+
+# ---------- ABOUT ----------
+@Client.on_message(filters.command("about") & filters.private)
+@db_guard
+async def about_cmd(_, message: Message):
+    is_owner = message.from_user.id == config.OWNER_ID
+    settings = await db.get_settings()
+    text = settings.get("about_msg") or config.DEFAULT_ABOUT_MSG
+    if is_owner:
+        text += "\n\n🔑 <b>Owner mode</b> — you have full access to admin commands."
+    await message.reply_text(text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Close", callback_data="close_msg")]]))
+
+
+# ---------- STATUS ----------
+_START_TIME = time.time()
+
+
+@Client.on_message(filters.command("status") & filters.private)
+@db_guard
+async def status_cmd(_, message: Message):
+    is_owner = message.from_user.id == config.OWNER_ID
+    is_admin = is_owner or await db.is_admin(message.from_user.id)
+    uptime = int(time.time() - _START_TIME)
+    h, rem = divmod(uptime, 3600)
+    m, s = divmod(rem, 60)
+    if not (is_owner or is_admin):
+        await message.reply_text(f"<b>✅ Bot Status</b>\n\nUptime: <b>{h}h {m}m {s}s</b>\nAll systems operational.")
+        return
+    users = await db.count_users()
+    posts = await db.count_posts()
+    prems = len(await db.list_premium())
+    bans = len(await db.get_banlist())
+    fsubs = await db.get_fsubs()
+    admins = await db.get_admins()
+    await message.reply_text(
+        f"<b>📊 Bot Status</b>\n\n"
+        f"⏱ Uptime: <b>{h}h {m}m {s}s</b>\n"
+        f"👥 Users: <b>{users}</b>\n"
+        f"📦 Posts: <b>{posts}</b>\n"
+        f"⭐️ Active VIP: <b>{prems}</b>\n"
+        f"🚫 Banned: <b>{bans}</b>\n"
+        f"📢 ForceSub channels: <b>{len(fsubs)}</b>\n"
+        f"👑 Admins: <b>{len(admins)}</b>"
+    )
+
+
+# ---------- SEARCH ----------
+def _search_text(query: str, page: int, total_pages: int, total: int) -> str:
+    return (
+        f"🔍 <b>Search: {query}</b>\n"
+        f"Page {page + 1}/{total_pages} — <b>{total}</b> release(s) found\n\n"
+        "Tap a button to open the post:"
+    )
+
+
+def _search_kb(results: list, page: int, total_pages: int) -> InlineKeyboardMarkup:
+    rows = []
+    for p in results[_PAGE_SIZE * page: _PAGE_SIZE * (page + 1)]:
+        title = p.get("title") or "Release"
+        sub = p.get("season") or ""
+        ep = p.get("ep") or ""
+        ep_label = ""
+        if sub and ep:
+            ep_label = f" · {sub}E{ep}" if ep.isdigit() else f" · {sub} {ep}"
+        elif ep:
+            ep_label = f" · {ep}"
+        elif sub:
+            ep_label = f" · {sub}"
+        rows.append([InlineKeyboardButton(f"🎬 {title}{ep_label}", callback_data=f"sr:get:{p['code']}")])
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("« Back", callback_data="sr:page:back"))
+    if page < total_pages - 1:
+        nav.append(InlineKeyboardButton("Next »", callback_data="sr:page:next"))
+    if nav:
+        rows.append(nav)
+    return InlineKeyboardMarkup(rows)
+
+
+def _search_pages(results: list) -> tuple[int, int]:
+    return max(1, (len(results) + _PAGE_SIZE - 1) // _PAGE_SIZE), len(results)
+
+
 @Client.on_message(filters.command("search") & filters.private)
 @db_guard
 async def search_cmd(client: Client, message: Message):
@@ -244,7 +268,7 @@ async def search_cmd(client: Client, message: Message):
         return
     now = time.time()
     if now - _SEARCH_COOLDOWN.get(user_id, 0) < 3:
-        await message.reply_text("Please wait a moment before searching again.")
+        await message.reply_text("⏳ <b>Slow down.</b> Please wait a moment before searching again.")
         return
     _SEARCH_COOLDOWN[user_id] = now
 
@@ -252,27 +276,55 @@ async def search_cmd(client: Client, message: Message):
         await message.reply_text("Usage: <code>/search Donghua Name</code>")
         return
     query = message.text.split(None, 1)[1].strip()
-    results = await db.search_posts(query, limit=6)
+    results = await db.search_posts(query, limit=40)
     if not results:
         await message.reply_text(f"No posts found for <b>{query}</b>.")
         return
-
-    # Send matching post(s) directly with Get File button (enforces 0-3h / 3h-20d / 20d+ rules)
-    for post in results:
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("Get Files", url=f"https://t.me/{client.me.username}?start={post['code']}")]
-        ])
-        cap = post.get("post_caption") or f"<b>{post.get('title', 'Release')}</b>"
-        pic = post.get("post_photo") or ""
-        if pic:
-            try:
-                await message.reply_photo(pic, caption=cap, reply_markup=kb)
-                continue
-            except Exception:
-                pass
-        await message.reply_text(cap, reply_markup=kb)
+    _SEARCH_STATE[user_id] = {"query": query, "page": 0, "results": results}
+    total_pages, total = _search_pages(results)
+    await message.reply_text(_search_text(query, 0, total_pages, total), reply_markup=_search_kb(results, 0, total_pages))
 
 
+@Client.on_callback_query(filters.regex(r"^sr:(get|page):(.+)$"))
+@db_guard
+async def _search_cb(client: Client, query: CallbackQuery):
+    uid = query.from_user.id
+    state = _SEARCH_STATE.get(uid)
+
+    kind = query.matches[0].group(1)
+    rest = query.matches[0].group(2)
+
+    if kind == "page":
+        if not state:
+            await query.message.edit_text("Search state lost — please run <code>/search</code> again.", reply_markup=None)
+            await query.answer()
+            return
+        total_pages = max(1, (len(state["results"]) + _PAGE_SIZE - 1) // _PAGE_SIZE)
+        if rest == "next":
+            state["page"] = min(total_pages - 1, state["page"] + 1)
+        elif rest == "back":
+            state["page"] = max(0, state["page"] - 1)
+        page = state["page"]
+        await query.message.edit_text(
+            _search_text(state["query"], page, total_pages, len(state["results"])),
+            reply_markup=_search_kb(state["results"], page, total_pages),
+        )
+        await query.answer()
+        return
+
+    # kind == "get"
+    code = rest
+    post = await db.get_post(code)
+    if not post:
+        await query.answer("Post not found.", show_alert=True)
+        return
+    await query.answer("📬 Delivering the post…")
+    # Per-user delivery delay — prevents spamming on rapid clicks.
+    # Pass the real user explicitly: the message the button lives on is a bot-posted one.
+    await deliver_post(client, query.message, post, check_delay=True, user=query.from_user)
+
+
+# ---------- PROFILE ----------
 @Client.on_message(filters.command(["profile", "myplan"]) & filters.private)
 @db_guard
 async def profile_cmd(_, message: Message):
@@ -300,6 +352,42 @@ async def profile_cmd(_, message: Message):
     )
 
 
+# ---------- STATS ----------
+@Client.on_message(filters.command("stats") & filters.private)
+@db_guard
+async def stats_cmd(_, message: Message):
+    is_owner = message.from_user.id == config.OWNER_ID
+    is_admin = is_owner or await db.is_admin(message.from_user.id)
+    uptime = int(time.time() - _START_TIME)
+    h, rem = divmod(uptime, 3600)
+    m, s = divmod(rem, 60)
+    if not (is_owner or is_admin):
+        await message.reply_text(f"<b>📊 Bot Statistics</b>\n\n<b>Status:</b> ✅ Online\n<b>Uptime:</b> {h}h {m}m {s}s")
+        return
+    users = await db.count_users()
+    posts = await db.count_posts()
+    prems = len(await db.list_premium())
+    pics = await db.list_pics(100)
+    verify_total = (await db.get_verify_count()).get("total", 0)
+    files = 0
+    cursor = db.posts.find({}, {"msg_ids": 1})
+    async for p in cursor:
+        files += len(p.get("msg_ids") or [])
+    mini = await db.mini_app_stats()
+    await message.reply_text(
+        f"<b>📊 Bot Statistics</b>\n\n"
+        f"⏱ <b>Uptime:</b> {h}h {m}m {s}s\n"
+        f"👥 <b>Users:</b> {users}\n"
+        f"📦 <b>Posts:</b> {posts}\n"
+        f"🗂 <b>Files in storage:</b> {files}\n"
+        f"🖼 <b>Saved posters:</b> {len(pics)}\n"
+        f"⭐️ <b>Active VIPs:</b> {prems}\n"
+        f"✅ <b>Total verifications:</b> {verify_total}\n"
+        f"📱 <b>Mini App:</b> {mini['views']} views • {mini['conversions']} ad conversions"
+    )
+
+
+# ---------- REQUEST ----------
 @Client.on_message(filters.command("request") & filters.private)
 async def request_cmd(client: Client, message: Message):
     if len(message.command) < 2:

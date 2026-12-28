@@ -14,6 +14,10 @@ from utils.guard import db_guard
 USER_COMMANDS = [
     BotCommand("start", "Start the bot"),
     BotCommand("search", "Search donghua posts"),
+    BotCommand("help", "Show your command panel"),
+    BotCommand("about", "About this bot"),
+    BotCommand("status", "Bot status"),
+    BotCommand("stats", "Bot statistics"),
     BotCommand("profile", "View your profile & plan"),
     BotCommand("myplan", "Check your VIP status"),
     BotCommand("redeem", "Redeem a VIP code"),
@@ -22,6 +26,7 @@ USER_COMMANDS = [
 ]
 
 ADMIN_COMMANDS = USER_COMMANDS + [
+    BotCommand("commands", "Show all commands"),
     BotCommand("genlink", "Generate single file link"),
     BotCommand("batch", "Generate batch link"),
     BotCommand("custom_batch", "Generate custom batch link"),
@@ -43,20 +48,30 @@ ADMIN_COMMANDS = USER_COMMANDS + [
     BotCommand("shortner", "Configure URL shortener"),
     BotCommand("setads", "Configure Watch Ads URL"),
     BotCommand("dlt_time", "Set auto-delete timer"),
+    BotCommand("check_dlt_time", "Show auto-delete timer"),
     BotCommand("addchnl", "Add ForceSub channel"),
     BotCommand("delchnl", "Remove ForceSub channel"),
     BotCommand("listchnl", "List ForceSub channels"),
     BotCommand("fsub_mode", "Toggle Request ForceSub mode"),
+    BotCommand("delreq", "Remove queued join-request"),
     BotCommand("db", "List DB channels"),
     BotCommand("adddb", "Add DB channel"),
     BotCommand("setdb", "Set primary DB channel"),
-    BotCommand("count", "Verification count (all/per post)"),
     BotCommand("removedb", "Remove DB channel"),
+    BotCommand("count", "Verification count (all/per post)"),
     BotCommand("setpostchnl", "Add target post channel"),
     BotCommand("delpostchnl", "Remove target post channel"),
     BotCommand("listpostchnl", "List target post channels"),
     BotCommand("broadcast", "Broadcast a message"),
-    BotCommand("stats", "View bot statistics"),
+    BotCommand("pbroadcast", "Broadcast and pin"),
+    BotCommand("dbroadcast", "Broadcast with auto-delete"),
+    BotCommand("users", "Show user count"),
+    BotCommand("add_admin", "Add admin by user ID"),
+    BotCommand("deladmin", "Remove admin by user ID"),
+    BotCommand("admins", "List admins"),
+    BotCommand("ban", "Ban a user by ID"),
+    BotCommand("unban", "Unban a user by ID"),
+    BotCommand("banlist", "List banned users"),
     BotCommand("backup", "Export JSON backup"),
     BotCommand("sync", "Sync bot command menu"),
 ]
@@ -80,9 +95,6 @@ async def sync_cmd(client: Client, message: Message):
         f"Synced <b>{len(USER_COMMANDS)}</b> user commands and <b>{count}</b> admin commands to Telegram menu!"
     )
 
-START_TIME = time.time()
-
-
 @Client.on_message(filters.command("id") & filters.private)
 async def id_cmd(_, message: Message):
     await message.reply_text(f"Your ID: <code>{message.from_user.id}</code>")
@@ -93,21 +105,25 @@ async def commands_cmd(_, message: Message):
     await message.reply_text(
         "<b>Bot Commands</b>\n\n"
         "<b>Files & Posts:</b>\n"
-        "/genlink, /batch, /nbatch, /custom_batch, /search\n"
-        "/db, /adddb, /setdb, /removedb\n"
-        "/count\n\n"
-        "<b>Donghua Pics & Aliases:</b>\n"
+        "/genlink, /batch, /nbatch, /custom_batch, /search, /start\n"
         "/setpic, /getpic, /delpic, /listpics\n"
         "/addalias, /aliases, /delalias\n\n"
         "<b>Premium & Codes:</b>\n"
-        "/setplan, /addpremium, /delpremium, /premiumusers\n"
+        "/setplan, /setupi, /addpremium, /delpremium, /premiumusers\n"
         "/genpre, /redeem, /profile, /myplan\n\n"
-        "<b>ForceSub & Admin:</b>\n"
-        "/addchnl, /delchnl, /listchnl, /fsub_mode, /delreq\n"
-        "/add_admin, /deladmin, /admins, /ban, /unban, /banlist\n"
+        "<b>Channels & ForceSub:</b>\n"
+        "/adddb, /setdb, /removedb, /db, /count\n"
+        "/setpostchnl, /delpostchnl, /listpostchnl\n"
+        "/addchnl, /delchnl, /listchnl, /fsub_mode, /delreq\n\n"
+        "<b>Broadcast & Stats:</b>\n"
         "/broadcast, /pbroadcast, /dbroadcast\n"
-        "/settings, /shortner, /dlt_time, /check_dlt_time\n"
-        "/users, /stats, /backup, /request, /id"
+        "/stats, /status, /users, /count, /backup\n\n"
+        "<b>Settings:</b>\n"
+        "/settings, /shortner, /setads, /dlt_time, /check_dlt_time, /startpic\n\n"
+        "<b>Admin & Ban:</b>\n"
+        "/add_admin, /deladmin, /admins, /ban, /unban, /banlist\n"
+        "/help, /about, /commands, /sync\n"
+        "/request, /id"
     )
 
 
@@ -116,24 +132,6 @@ async def commands_cmd(_, message: Message):
 async def users_cmd(_, message: Message):
     count = await db.count_users()
     await message.reply_text(f"Total users: <b>{count}</b>")
-
-
-@Client.on_message(filters.command("stats") & admin_filter)
-@db_guard
-async def stats_cmd(_, message: Message):
-    uptime = int(time.time() - START_TIME)
-    h, rem = divmod(uptime, 3600)
-    m, s = divmod(rem, 60)
-    users = await db.count_users()
-    posts = await db.count_posts()
-    prems = len(await db.list_premium())
-    await message.reply_text(
-        f"<b>Bot Statistics</b>\n\n"
-        f"<b>Uptime:</b> {h}h {m}m {s}s\n"
-        f"<b>Users:</b> {users}\n"
-        f"<b>Posts:</b> {posts}\n"
-        f"<b>Active VIPs:</b> {prems}"
-    )
 
 
 @Client.on_message(filters.command("count") & filters.private & admin_filter)

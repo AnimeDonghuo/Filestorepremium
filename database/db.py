@@ -35,6 +35,7 @@ class Database:
         self.redeem_codes = self.db["redeem_codes"]
         self.verify = self.db["verify_sessions"]
         self.verify_count = self.db["verify_count"]
+        self.mini_app_views = self.db["mini_app_views"]
         # Lightweight in-memory TTL cache (reduces MongoDB round-trips on free tier)
         self._settings_cache: Optional[dict[str, Any]] = None
         self._settings_cache_at: float = 0.0
@@ -82,6 +83,7 @@ class Database:
         await self.redeem_codes.create_index("code", unique=True)
         await self.verify.create_index("token", unique=True)
         await self.verify.create_index("expires_at", expireAfterSeconds=0)
+        await self.mini_app_views.create_index("ts")
         # Ensure primary DB channel exists if configured
         if config.CHANNEL_ID:
             await self.add_db_channel(config.CHANNEL_ID, "Primary", is_primary=True)
@@ -100,7 +102,7 @@ class Database:
             "custom_caption": "",
             "button_name": "",
             "button_url": "",
-            "start_msg": config.DEFAULT_START_MSG,
+            "start_msg": "",
             "start_pic": "",
             "start_pics": [],
             "fsub_msg": config.DEFAULT_FSUB_MSG,
@@ -506,6 +508,25 @@ class Database:
         docs = [d async for d in self.verify_count.find({})]
         total = sum(d.get("count", 0) for d in docs)
         return {"total": total, "per_post": {d["post_code"]: d["count"] for d in docs}}
+
+    # ---------- MINI APP VIEWS ----------
+    async def record_mini_app_view(self, event: str = "view", detail: str = "", user_id: Optional[int] = None):
+        """Append a page-view / conversion event for the Mini App.
+
+        `event` is typically 'view' or 'conversion' — lets the owners see how
+        often the app is opened, and how many views turned into conversions.
+        """
+        await self.mini_app_views.insert_one({
+            "event": event,
+            "detail": detail,
+            "user_id": user_id,
+            "ts": int(time.time()),
+        })
+
+    async def mini_app_stats(self) -> dict:
+        views = await self.mini_app_views.count_documents({"event": "view"})
+        conversions = await self.mini_app_views.count_documents({"event": "conversion"})
+        return {"views": views, "conversions": conversions}
 
     # ---------- BACKUP ----------
     async def export_backup(self) -> dict:

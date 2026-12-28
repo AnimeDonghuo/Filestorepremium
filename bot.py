@@ -6,6 +6,7 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 import config
 from database import db
 from web import create_web_app
+from pyrogram.types import MenuButtonWebApp, WebAppInfo
 
 def _dns_probe_line() -> str:
     """One-line DNS diagnostic for the Atlas cluster (read-only).
@@ -110,7 +111,16 @@ class Bot(Client):
         except Exception as e:
             log.warning("Command sync error: %s", e)
 
-        # 5. Lightweight 24h VIP expiry reminder loop + DB health retry loop
+        # 5. Mini App menu button — the bot's ☰ opens the Mini App on every chat
+        try:
+            if config.MINI_APP_URL and config.BASE_URL and "0.0.0.0" not in config.MINI_APP_URL:
+                await self.set_chat_menu_button(
+                    menu_button=MenuButtonWebApp(text="Open Mini App", web_app=WebAppInfo(url=config.MINI_APP_URL))
+                )
+        except Exception as e:
+            log.warning("Menu button setup failed: %s", e)
+
+        # 6. Lightweight 24h VIP expiry reminder loop + DB health retry loop
         self._reminder_task = asyncio.create_task(self._expiry_reminder_loop())
 
     async def stop(self, *args):

@@ -30,7 +30,12 @@ def extract_season_episode(raw: str) -> tuple[str, str]:
     mr = re.search(r"\b(?:ep(?:isode)?\s*|e)?(\d{1,4})\s*(?:[-–~]|to)\s*(\d{1,4})\b", s, re.I)
     if mr and int(mr.group(2)) > int(mr.group(1)):
         ep = f"{int(mr.group(1))}-{int(mr.group(2))}"
-    elif not ep:
+    if not ep:
+        # 'S02E01-12' / 'S02E1 to 12' style (prefix blocks the \b above)
+        mr2 = re.search(r"S\d{1,2}\s*E(\d{1,4})\s*(?:[-–~]|to)\s*(\d{1,4})", s, re.I)
+        if mr2 and int(mr2.group(2)) > int(mr2.group(1)):
+            ep = f"{int(mr2.group(1))}-{int(mr2.group(2))}"
+    if not ep:
         me = re.search(r"\b(?:ep(?:isode)?\s*|e)(\d{1,4})\b", s, re.I)
         if me:
             ep = str(int(me.group(1)))
@@ -61,6 +66,33 @@ def extract_title_name(raw: str) -> str:
     s = re.sub(r"\s+\d{1,4}\s*$", "", s)
     s = re.sub(r"\s+", " ", s).strip(" -–|:")
     return s or raw.strip()
+
+
+async def notify_log_channel(client, text: str):
+    """Best-effort audit log to the bot's log channel (config.LOG_CHANNEL_ID).
+
+    Used to record settings changes so the owner can see/remember what was set.
+    Never raises — a missing/invalid log channel must not break the action.
+    """
+    try:
+        await client.send_message(config.LOG_CHANNEL_ID, text)
+    except Exception:
+        pass
+
+
+def md_urls(text: str) -> list[str]:
+    """Extract all URLs from markdown links and bare URLs (deduped, order kept)."""
+    urls = re.findall(r"\[[^\]]*\]\((https?://[^)\s]+)\)", text)
+    # Remove markdown links before scanning for bare URLs so they aren't double-counted
+    bare = re.sub(r"\[[^\]]*\]\((https?://[^)\s]+)\)", " ", text)
+    urls += re.findall(r"https?://[^\s<>\"'))]+", bare)
+    seen, out = set(), []
+    for u in urls:
+        u = u.rstrip(".,;")
+        if u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
 
 
 def parse_duration(text: str) -> Optional[int]:

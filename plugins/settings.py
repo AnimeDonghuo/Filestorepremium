@@ -2,7 +2,7 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from database import db
 from utils.filters import admin_filter
-from utils.helpers import parse_duration, format_duration
+from utils.helpers import parse_duration, format_duration, md_urls, notify_log_channel
 from utils.guard import db_guard
 
 
@@ -21,7 +21,7 @@ def _settings_kb(s: dict) -> InlineKeyboardMarkup:
 
 @Client.on_message(filters.command("settings") & filters.private & admin_filter)
 @db_guard
-async def settings_cmd(_, message: Message):
+async def settings_cmd(client: Client, message: Message):
     s = await db.get_settings()
     text = (
         "<b>Bot Settings Panel</b>\n\n"
@@ -36,7 +36,7 @@ async def settings_cmd(_, message: Message):
 
 @Client.on_callback_query(filters.regex(r"^tog:([a-z_]+)$"))
 @db_guard
-async def toggle_setting_cb(_, query: CallbackQuery):
+async def toggle_setting_cb(client: Client, query: CallbackQuery):
     if not await db.is_admin(query.from_user.id):
         await query.answer("Admin only.", show_alert=True)
         return
@@ -47,11 +47,12 @@ async def toggle_setting_cb(_, query: CallbackQuery):
     s[key] = new_val
     await query.message.edit_reply_markup(_settings_kb(s))
     await query.answer(f"{key} -> {'ON' if new_val else 'OFF'}")
+    await notify_log_channel(client, f"⚙️ <b>Settings toggle</b> — <code>{key}</code> -> {'ON' if new_val else 'OFF'}")
 
 
 @Client.on_message(filters.command("shortner") & filters.private & admin_filter)
 @db_guard
-async def shortner_cmd(_, message: Message):
+async def shortner_cmd(client: Client, message: Message):
     if len(message.command) < 3:
         await message.reply_text(
             "Usage: <code>/shortner &lt;domain&gt; &lt;api_key&gt; [tutorial_url]</code>\n"
@@ -68,11 +69,12 @@ async def shortner_cmd(_, message: Message):
         shortener_enabled=True,
     )
     await message.reply_text(f"Shortener configured and enabled: <code>{domain}</code>")
+    await notify_log_channel(client, f"🔗 <b>/shortner</b> — shortener set to <code>{domain}</code>")
 
 
 @Client.on_message(filters.command("setads") & filters.private & admin_filter)
 @db_guard
-async def setads_cmd(_, message: Message):
+async def setads_cmd(client: Client, message: Message):
     if len(message.command) < 2:
         s = await db.get_settings()
         await message.reply_text(
@@ -95,11 +97,12 @@ async def setads_cmd(_, message: Message):
     await db.update_settings(**update)
     extra = f" ({update.get('ads_count', 'current')} ads × {update.get('ads_seconds', 'current')}s)" if (count or seconds) else ""
     await message.reply_text(f"Watch Ads URL saved and enabled{extra}:\n<code>{url}</code>")
+    await notify_log_channel(client, f"📺 <b>/setads</b> — ads URL saved: <code>{url}</code>")
 
 
 @Client.on_message(filters.command("dlt_time") & filters.private & admin_filter)
 @db_guard
-async def dlt_time_cmd(_, message: Message):
+async def dlt_time_cmd(client: Client, message: Message):
     if len(message.command) < 2:
         await message.reply_text("Usage: <code>/dlt_time &lt;duration e.g. 10m, 1h, 0&gt;</code>")
         return
@@ -107,6 +110,7 @@ async def dlt_time_cmd(_, message: Message):
     if raw == "0":
         await db.update_settings(auto_delete=0)
         await message.reply_text("Auto-delete disabled.")
+        await notify_log_channel(client, "⏰ <b>/dlt_time</b> — auto-delete disabled")
         return
     secs = parse_duration(raw)
     if secs is None:
@@ -114,41 +118,73 @@ async def dlt_time_cmd(_, message: Message):
         return
     await db.update_settings(auto_delete=secs)
     await message.reply_text(f"Auto-delete timer set to <b>{format_duration(secs)}</b>.")
+    await notify_log_channel(client, f"⏰ <b>/dlt_time</b> — auto-delete set to <b>{format_duration(secs)}</b>")
 
 
 @Client.on_message(filters.command("startpic") & filters.private & admin_filter)
 @db_guard
-async def startpic_cmd(_, message: Message):
+async def startpic_cmd(client: Client, message: Message):
     arg = message.command[1].lower() if len(message.command) > 1 else ""
     s = await db.get_settings()
     pics = list(s.get("start_pics") or [])
 
     if arg == "clear":
-        await db.update_settings(start_pics=[], start_pic="")
+        await db.update_settings(start_pics=[], start_pic="", start_pics_source="")
         await message.reply_text("Cleared all start pictures.")
+        await notify_log_channel(client, "🗑️ <b>/startpic clear</b> — start pics cleared")
         return
     if arg == "list":
-        await message.reply_text(f"Total rotating start pics saved: <b>{len(pics)}</b>")
+        lines = []
+        for i, p in enumerate(pics, 1):
+            lines.append(f"{i}. <code>{p}</code>")
+        body = "<b>Rotating Start Pics</b>\n\n" + ("\n".join(lines) if lines else "None saved.")
+        await message.reply_text(body)
         return
+
+    # 1. Reply to a photo with /startpic
     if message.reply_to_message and message.reply_to_message.photo:
         fid = message.reply_to_message.photo.file_id
         if fid not in pics:
             pics.append(fid)
-        await db.update_settings(start_pics=pics)
+        await db.update_settings(start_pics=pics, start_pic="")
         await message.reply_text(f"Added start pic! Total rotating pics: <b>{len(pics)}</b>")
+        await notify_log_channel(client, f"🖼️ <b>/startpic</b> — added photo (total: {len(pics)})")
         return
+
+    # 2. /startpic <url> or /startpic <url> <url> … (markdown links supported)
+    urls = md_urls(message.text or "")
+    if urls:
+        added = 0
+        for u in urls:
+            if u not in pics:
+                pics.append(u)
+                added += 1
+        await db.update_settings(start_pics=pics, start_pic="", start_pics_source="url")
+        await message.reply_text(
+            f"Saved <b>{added}</b> start pic URL(s)! Total rotating pics: <b>{len(pics)}</b>"
+        )
+        await notify_log_channel(
+            client,
+            f"🖼️ <b>/startpic</b> — added {added} pic URL(s) (total: {len(pics)})\n"
+            + "\n".join(f"<code>{u}</code>" for u in urls),
+        )
+        return
+
     await message.reply_text(
         "<b>Rotating Start Pics</b>\n\n"
         "• Reply to a photo with <code>/startpic</code> to add it\n"
-        "• <code>/startpic list</code> — count saved pics\n"
-        "• <code>/startpic clear</code> — remove all pics\n\n"
+        "• <code>/startpic https://i.ibb.co/example/x.jpg</code> — set a pic from a URL\n"
+        "• <code>/startpic [https://i.ibb.co/x.jpg](https://i.ibb.co/x.jpg)</code> — markdown links also work\n"
+        "• Pass <b>two or more URLs</b> to add them all at once\n"
+        "• <code>/startpic list</code> — list saved pics\n"
+        "• <code>/startpic clear</code> — remove all\n\n"
         f"Currently saved: <b>{len(pics)}</b>"
     )
 
 
 @Client.on_message(filters.command("check_dlt_time") & filters.private & admin_filter)
 @db_guard
-async def check_dlt_time_cmd(_, message: Message):
+async def check_dlt_time_cmd(client: Client, message: Message):
     s = await db.get_settings()
     ad = s.get("auto_delete", 0)
     await message.reply_text(
