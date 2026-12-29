@@ -161,11 +161,14 @@ async def _send_verification_menu(client: Client, message: Message, post: dict, 
     await message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons))
 
 
-async def deliver_post(client: Client, message: Message, post: dict, *, check_delay: bool = False, user=None, quality_filter: str | None = None) -> bool:
+async def deliver_post(client: Client, message: Message, post: dict, *, check_delay: bool = False, user=None, quality_filter: str | None = None, verified: bool = False) -> bool:
     """Deliver a post to the user. `user` overrides message.from_user (search-callback flow).
 
     quality_filter: when set, deliver only the files whose stored quality
     matches (batched posts with mixed qualities).
+    verified: the user already completed the shortener/ads verification for
+    this post — deliver the file directly instead of showing the
+    verification menu again.
     """
     user = user or message.from_user
     if not user:
@@ -189,6 +192,12 @@ async def deliver_post(client: Client, message: Message, post: dict, *, check_de
 
     # 2. VIP / Owner direct access
     if user.id == config.OWNER_ID or await db.is_premium(user.id):
+        await _deliver_post(client, user.id, message, post, quality_filter=quality_filter)
+        return True
+
+    # 2b. Verified — the shortener/ads check was already completed for this
+    # post; deliver the file right away instead of re-showing the menu.
+    if verified:
         await _deliver_post(client, user.id, message, post, quality_filter=quality_filter)
         return True
 

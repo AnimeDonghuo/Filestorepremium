@@ -97,7 +97,7 @@ async def start_cmd(client: Client, message: Message):
             await message.reply_text("Post not found or deleted.")
             return
         await db.verify.delete_one({"token": token})
-        await deliver_post(client, message, post, quality_filter=sess.get("quality_filter") or None)
+        await deliver_post(client, message, post, quality_filter=sess.get("quality_filter") or None, verified=True)
         return
 
     # Regular file post code — optionally quality-filtered

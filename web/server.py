@@ -156,10 +156,14 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
   var gateBtn = document.getElementById('gateWatchBtn');
 
   var REQUIRED_ADS = 2;
-  var adCount = 0;
-  var adToken = null;        // current ads session token (from URL) — null in search mode
-  var autoRunTimer = null;   // active auto-run timer (ads mode)
-  var verifiedSession = false;
+  // REQUIRED_ADS/AD_WAIT_SECONDS mirror the bot settings (ads_count 2, ads_seconds 8).
+  var REQUIRED_ADS = 2;       // overridden by the server session
+  var AD_WAIT_SECONDS = 8;   // minimum wait before an ad counts — the monetag ad's runtime
+  var adCount = 0;           // current unverified ad count for this ads-session (never rewinds)
+  var adToken = null;         // current ads session token (from URL) — null in search mode
+  var adPlaying = false;      // true while an ad is on its wait timer
+  var adRemaining = 0;
+  var adTimerId = null;
 
   // ---------------- helpers ----------------
   function postJSON(path, payload){
@@ -191,19 +195,63 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     window.open(url, '_blank');
   }
 
-  function updateGate(showOverlay){
-    var belowMin = adCount < REQUIRED_ADS;
-    if (countEl) countEl.innerHTML = adCount + '<small> / ' + REQUIRED_ADS + ' ads</small>';
-    if (adStatus) adStatus.style.display = belowMin ? 'block' : 'none';
-    if (gate) { if (belowMin && showOverlay) { gate.classList.add('on'); } else { gate.classList.remove('on'); } }
+  // ---------------- ads count persistence ----------------
+  // The count lives in three places, in increasing order of durability:
+  //   1. sessionStorage (same tab) — instant restore, survives back-navigation
+  //   2. server session (api/app/session) — survives full close/reopen
+  //   3. server verify_session.verified — final gate, set only by verify-ads
+  // Any of them showing a count must NEVER be rewound by a re-init.
+  function adsStorageKey(token){ return 'ads_count_' + token; }
+  function getStoredCount(token){
+    try {
+      var n = parseInt(sessionStorage.getItem(adsStorageKey(token)), 10);
+      return isNaN(n) ? 0 : n;
+    } catch(e) { return 0; }
   }
-  function recordAdView(){
-    adCount += 1;
+  function setStoredCount(token, n){
+    try { sessionStorage.setItem(adsStorageKey(token), String(n)); } catch(e) {}
+  }
+  function clearStoredCount(token){
+    try { sessionStorage.removeItem(adsStorageKey(token)); } catch(e) {}
+  }
+
+  function updateGate(){
+    // Overlay shows ONLY in ads mode (ads-session from a Telegram button) —
+    // the user clicks the button until the counter is complete. Once complete
+    // the gate is hidden and the done overlay takes over.
+    var belowMin = adCount < REQUIRED_ADS;
+    var showGate = !!adToken && belowMin;
+    if (countEl) countEl.innerHTML = adCount + '<small> / ' + REQUIRED_ADS + ' ads</small>';
+    if (adStatus) adStatus.style.display = (adToken && belowMin) ? 'block' : 'none';
+    if (gate) { if (showGate) { gate.classList.add('on'); } else { gate.classList.remove('on'); } }
+  }
+  function updateAdBtn(){
+    var belowMin = adCount < REQUIRED_ADS;
+    var label;
+    if (adCount >= REQUIRED_ADS) {
+      label = '✓ Ads complete';
+    } else if (adPlaying) {
+      label = '⏳ Ad playing… (' + adRemaining + 's)';
+    } else {
+      label = '📺 Watch Ad (' + (REQUIRED_ADS - adCount) + ' left)';
+    }
+    if (gateBtn) { gateBtn.disabled = !belowMin || adPlaying; gateBtn.textContent = label; }
+    if (floating) { floating.disabled = !belowMin || adPlaying; floating.textContent = label; }
+  }
+  function countAd(){
+    adCount = Math.min(REQUIRED_ADS, adCount + 1);
     postJSON('/api/app/conversion', {detail:'monetag_ad', sdk_shown: 1});
-    updateGate(false);
+    if (adToken) {
+      setStoredCount(adToken, adCount);
+      postJSON('/api/app/ads-progress', {token: adToken, count: adCount});
+    }
+    updateGate();
   }
 
   // ---------------- Monetag SDK ----------------
+  // The SDK shows the ad interstitial; no close callback is available, so an
+  // ad counts only after the ad's wait is over (or when the user closes it).
+  // There is no auto-run, no redirect — the user clicks the button each time.
   function showSdkAd(){
     try{
       var fn = window.show_12589689;
@@ -216,22 +264,30 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     return false;
   }
   function playAd(){
-    try { showSdkAd(); } catch(e) {}
-    recordAdView();
-    if (adCount >= REQUIRED_ADS) { if (gate) gate.classList.remove('on'); }
+    if (adPlaying) return;                     // one ad at a time
+    if (adCount >= REQUIRED_ADS) return;        // complete — nothing left to play
+    adPlaying = true;
+    adRemaining = AD_WAIT_SECONDS;
+    updateAdBtn();
+    showSdkAd();                               // opens the monetag interstitial
+    clearInterval(adTimerId);
+    adTimerId = setInterval(function(){
+      adRemaining--;
+      if (adRemaining > 0) { updateAdBtn(); return; }
+      clearInterval(adTimerId);
+      adPlaying = false;
+      countAd();
+      updateAdBtn();
+      if (adCount >= REQUIRED_ADS && adToken) {
+        // Ads complete — verify server-side, then show the Get File screen.
+        showAdsDone(adToken, document.body.getAttribute('data-bot-username') || '');
+      }
+    }, 1000);
   }
   function watchAd(btn){
-    if (!btn) return;
-    btn.disabled = true;
-    var old = btn.textContent;
-    btn.textContent = 'Loading…';
+    if (floating) floating.disabled = true;
+    if (gateBtn) gateBtn.disabled = true;
     playAd();
-    btn.textContent = 'Ad shown ✓';
-    setTimeout(function(){ btn.disabled = false; btn.textContent = old || '📺 Watch Ad'; }, 3500);
-  }
-
-  function resetAutoRun(){
-    if (autoRunTimer) { clearTimeout(autoRunTimer); autoRunTimer = null; }
   }
 
   function hideAdsDone(){
@@ -245,9 +301,30 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     }
   }
 
+  function showDoneOverlay(token, botUsername){
+    // Pure UI — no server call. Show the "Get File" button and hide the gate.
+    if (gate) gate.classList.remove('on');
+    if (floating) floating.style.display = 'none';
+    var done = document.getElementById('adsDone');
+    if (done) done.classList.add('on');
+    var getFile = document.getElementById('getFileBtn');
+    if (getFile) {
+      var tgUrl = botUsername ? ('https://t.me/' + botUsername + '?start=v_' + encodeURIComponent(token)) : '';
+      getFile.setAttribute('href', tgUrl || '#');
+      getFile.style.display = 'inline-block';
+      getFileBtn.onclick = function(e){
+        e.preventDefault();
+        // One-shot: disable right away so a stale click can't re-send another post.
+        var el = this;
+        el.disabled = true;
+        el.textContent = '✓ Opening your file…';
+        if (tgUrl) openUrl(tgUrl);
+      };
+    }
+  }
+
   function showAdsDone(token, botUsername){
-    // Ads logged in the page: verify server-side, then show the "Get File" button.
-    verifiedSession = true;
+    // Session just finished in-page: verify server-side, then show the "Get File" button.
     if (gate) gate.classList.remove('on');
     postJSON('/api/app/verify-ads', {token: token, ads: REQUIRED_ADS}).then(function(res){
       var ok = res && res.status === 'ok';
@@ -255,46 +332,20 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
         // Verification rejected — stay in ads mode with the manual button visible.
         var adStatusEl = document.getElementById('adStatus');
         if (adStatusEl) { adStatusEl.style.display = 'block'; adStatusEl.textContent = 'Ads not completed yet — tap 📺 Watch Ad to finish.'; }
-        if (floating) { floating.style.display = 'block'; }
+        if (floating) { floating.style.display = 'none'; }
+        hideAdsDone();           // do NOT auto-show anything — stay in ads gate
+        updateGate();
+        updateAdBtn();
         return;
       }
-      var done = document.getElementById('adsDone');
-      if (done) done.classList.add('on');
-      var getFile = document.getElementById('getFileBtn');
-      if (getFile) {
-        var tgUrl = botUsername ? ('https://t.me/' + botUsername + '?start=v_' + encodeURIComponent(token)) : '';
-        getFile.setAttribute('href', tgUrl || '#');
-        getFile.style.display = 'inline-block';
-        getFileBtn.onclick = function(e){
-          e.preventDefault();
-          // One-shot: disable right away so a stale click can't re-send another post.
-          var el = this;
-          el.disabled = true;
-          el.textContent = '✓ Opening your file…';
-          if (tgUrl) openUrl(tgUrl);
-        };
-      }
-      if (floating) floating.style.display = 'none';
+      clearStoredCount(token);
+      showDoneOverlay(token, botUsername);
     });
-  }
-
-  function startAutoRun(token, botUsername){
-    resetAutoRun();
-    function step(){
-      if (adToken !== token) return;              // a different session took over
-      if (adCount >= REQUIRED_ADS) { showAdsDone(token, botUsername); return; }
-      playAd();
-      autoRunTimer = setTimeout(step, 4500);
-    }
-    autoRunTimer = setTimeout(step, 1200);
   }
 
   function setupAdsMode(){
     var token = getAdsToken();
     adToken = token;
-    verifiedSession = false;
-    adCount = 0;
-    resetAutoRun();
     hideAdsDone();
 
     var botUsername = document.body.getAttribute('data-bot-username') || '';
@@ -303,26 +354,58 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     if (theGrid) theGrid.style.display = 'none';
     if (statusEl) statusEl.style.display = 'none';
     if (floating) floating.style.display = 'none';
-    if (gate) gate.classList.add('on');
-    updateGate(true);
 
-    // Check server state for THIS token — if already verified, skip the ads
-    // (no double-counting / no duplicate downloads on reopen).
+    // Instant restore from this tab's sessionStorage so a back-navigation
+    // never rewinds the counter to 0/2. The server session below is checked
+    // next and is the source of truth (it survives even a full close/reopen).
+    adCount = Math.min(REQUIRED_ADS, Math.max(0, getStoredCount(token)));
+    updateGate();
+    updateAdBtn();
+
     getJSON('/api/app/session?token=' + encodeURIComponent(token)).then(function(res){
       if (adToken !== token) return;
-      if (res && res.status === 'ok' && res.verified) {
+      var ok = res && res.status === 'ok';
+      if (ok) {
+        // Server is the source of truth for how many ads are required and how long each waits.
+        if (res.required) REQUIRED_ADS = Math.max(1, Math.min(10, parseInt(res.required, 10) || 2));
+        if (res.wait_secs) AD_WAIT_SECONDS = Math.max(1, Math.min(120, parseInt(res.wait_secs, 10) || 8));
+      }
+      var liveCount = ok ? Math.min(REQUIRED_ADS, Math.max(0, parseInt(res.ad_views, 10) || 0)) : 0;
+      if (adCount < liveCount) {
+        adCount = liveCount;
+        setStoredCount(token, adCount);
+      }
+      if (ok && res.verified) {
+        // Already verified — don't re-run or re-count ads, straight to Get File.
+        adCount = REQUIRED_ADS;
+        clearStoredCount(token);
+        hideAdsDone();
+        showDoneOverlay(token, botUsername);
+        return;
+      }
+      updateGate();
+      updateAdBtn();
+      if (adCount >= REQUIRED_ADS) {
+        // Count is already complete (e.g. session ended before verification
+        // landed) — verify once, then show the done screen.
         showAdsDone(token, botUsername);
         return;
       }
-      startAutoRun(token, botUsername);
-    }).catch(function(){ startAutoRun(token, botUsername); });
+      // No auto-play: the user clicks 📺 Watch Ad each time. Nothing starts
+      // on its own — no auto-run, no redirect, no loop.
+    }).catch(function(){
+      if (adToken !== token) return;
+      if (adCount >= REQUIRED_ADS) { showAdsDone(token, botUsername); return; }
+      updateGate();
+      updateAdBtn();
+    });
   }
 
   function setupSearchMode(){
     adToken = null;
-    verifiedSession = false;
     adCount = 0;
-    resetAutoRun();
+    adPlaying = false;
+    clearInterval(adTimerId);
     hideAdsDone();
 
     if (searchBox) searchBox.style.display = '';
@@ -334,7 +417,7 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     if (adStatus) adStatus.style.display = 'none';
 
     loadPosts(q.value.trim());
-    updateGate(false);
+    updateGate();
   }
 
   // ---------------- search (search mode only) ----------------
@@ -360,7 +443,7 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
         if (adCount >= REQUIRED_ADS) {
           openUrl(url);
         } else {
-          updateGate(true);
+          updateGate();
         }
       });
     });
@@ -704,7 +787,61 @@ def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Applicati
             sess = None
         if not sess:
             return web.json_response({"status": "missing"})
-        return web.json_response({"status": "ok", "mode": sess.get("mode") or "", "verified": bool(sess.get("verified"))})
+        try:
+            ad_views = int(sess.get("ad_views") or 0)
+        except Exception:
+            ad_views = 0
+        try:
+            settings = await db.get_settings()
+            required = int(settings.get("ads_count", 2) or 2)
+            wait_secs = int(settings.get("ads_seconds", 8) or 8)
+        except Exception:
+            required, wait_secs = 2, 8
+        return web.json_response({
+            "status": "ok",
+            "mode": sess.get("mode") or "",
+            "verified": bool(sess.get("verified")),
+            "ad_views": ad_views,
+            "required": required,
+            "wait_secs": wait_secs,
+        })
+
+    async def app_ads_progress(request: web.Request):
+        """Record the in-progress ad count for an ads session.
+
+        Monotonic: never rewinds the stored count, so a back-navigation or
+        page refresh cannot make the gate re-show 0/2 — the count reported
+        here is only allowed to move forward.
+        """
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        token = str(payload.get("token") or "").strip()
+        try:
+            count = int(payload.get("count") or 0)
+        except Exception:
+            count = 0
+        if not token:
+            return web.json_response({"status": "error", "error": "missing token"}, status=400)
+        sess = await db.get_verify_session(token)
+        if not sess or sess.get("mode") != "ads":
+            return web.json_response({"status": "error", "error": "session not found"}, status=404)
+        try:
+            settings = await db.get_settings()
+            max_ads = int(settings.get("ads_count", 2) or 2)
+        except Exception:
+            max_ads = 2
+        count = max(0, min(count, max_ads))
+        current = 0
+        try:
+            current = int(sess.get("ad_views") or 0)
+        except Exception:
+            current = 0
+        if count > current:
+            await db.update_verify_session(token, ad_views=count)
+            current = count
+        return web.json_response({"status": "ok", "ad_views": current})
 
     async def app_verify_ads(request: web.Request):
         try:
@@ -745,6 +882,7 @@ def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Applicati
     app.router.add_post("/api/app/view", app_view)
     app.router.add_post("/api/app/conversion", app_conversion)
     app.router.add_post("/api/app/verify-ads", app_verify_ads)
+    app.router.add_post("/api/app/ads-progress", app_ads_progress)
     app.router.add_get("/api/app/stats", app_stats)
     app.router.add_get("/go/short/{token}", go_short)
     app.router.add_get("/cb/short/{token}", cb_short)
