@@ -96,6 +96,17 @@ async def start_cmd(client: Client, message: Message):
         if not post:
             await message.reply_text("Post not found or deleted.")
             return
+        # Remember this verification — ads/shortener for THIS post unlock
+        # only this post (one remembered post per user, it does not unlock
+        # any other post).
+        try:
+            await db.set_user_verified(
+                user.id, sess["post_code"],
+                quality_filter=sess.get("quality_filter") or "",
+                mode=sess.get("mode") or "ads",
+            )
+        except Exception:
+            pass
         await db.verify.delete_one({"token": token})
         await deliver_post(client, message, post, quality_filter=sess.get("quality_filter") or None, verified=True)
         return

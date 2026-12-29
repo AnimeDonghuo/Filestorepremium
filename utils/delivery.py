@@ -169,6 +169,11 @@ async def deliver_post(client: Client, message: Message, post: dict, *, check_de
     verified: the user already completed the shortener/ads verification for
     this post — deliver the file directly instead of showing the
     verification menu again.
+
+    Remembered verification (per user, one post): if the bot already stored a
+    completed ads/shortener verification for THIS post, the file is delivered
+    directly as well. A verification for a different post never unlocks this
+    one — to get a post the user must complete verification for that post.
     """
     user = user or message.from_user
     if not user:
@@ -200,6 +205,19 @@ async def deliver_post(client: Client, message: Message, post: dict, *, check_de
     if verified:
         await _deliver_post(client, user.id, message, post, quality_filter=quality_filter)
         return True
+
+    # 2c. Remembered verification — the bot remembers which post this user
+    # unlocked via ads/shortener. It delivers ONLY that post — ads for another
+    # post never unlock this one, and the record is one post per user (the
+    # most recently verified).
+    try:
+        rec = await db.get_user_verified(user.id)
+        if rec and rec.get("post_code") == post["code"]:
+            if not quality_filter or (rec.get("quality_filter") or "") == quality_filter:
+                await _deliver_post(client, user.id, message, post, quality_filter=quality_filter)
+                return True
+    except Exception:
+        pass
 
     # 3. 0-3h locked -> 3h-20d free -> 20d+ locked
     settings = await db.get_settings()

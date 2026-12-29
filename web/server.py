@@ -559,8 +559,20 @@ def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Applicati
 
         first_verify = not sess.get("verified")
         await db.update_verify_session(token, verified=True)
-        if first_verify and sess.get("post_code"):
-            await db.inc_verify_count(sess["post_code"])
+        if first_verify:
+            if sess.get("post_code"):
+                await db.inc_verify_count(sess["post_code"])
+            # Remember this verification — shortener for THIS post unlocks
+            # only this post (the remembered post is one per user).
+            try:
+                if sess.get("user_id") and sess.get("post_code"):
+                    await db.set_user_verified(
+                        sess["user_id"], sess["post_code"],
+                        quality_filter=sess.get("quality_filter") or "",
+                        mode="shortener",
+                    )
+            except Exception:
+                pass
         username = bot_username_getter()
         tg_url = f"https://t.me/{username}?start=v_{token}"
         return _html_page(
@@ -667,8 +679,20 @@ def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Applicati
         verified = new_step >= total_ads
         first_verify = verified and not sess.get("verified")
         await db.update_verify_session(token, ad_step=new_step, verified=verified)
-        if first_verify and sess.get("post_code"):
-            await db.inc_verify_count(sess["post_code"])
+        if first_verify:
+            if sess.get("post_code"):
+                await db.inc_verify_count(sess["post_code"])
+            # Remember this verification — ads for THIS post unlock only this
+            # post (the remembered post is one per user).
+            try:
+                if sess.get("user_id") and sess.get("post_code"):
+                    await db.set_user_verified(
+                        sess["user_id"], sess["post_code"],
+                        quality_filter=sess.get("quality_filter") or "",
+                        mode="ads",
+                    )
+            except Exception:
+                pass
         raise web.HTTPFound(f"/go/ads/{token}")
 
     # ---------- AUTO-POST API (external site integration) ----------
@@ -858,12 +882,30 @@ def create_web_app(bot_username_getter, bot_client_getter=None) -> web.Applicati
         sess = await db.get_verify_session(token)
         if not sess or sess.get("mode") != "ads":
             return web.json_response({"status": "error", "error": "session not found"}, status=404)
-        if ads < 2:
+        try:
+            settings = await db.get_settings()
+            required = int(settings.get("ads_count", 2) or 2)
+        except Exception:
+            required = 2
+        if ads < required:
             return web.json_response({"status": "error", "error": "not enough ads"}, status=400)
         first_verify = not sess.get("verified")
         await db.update_verify_session(token, verified=True)
-        if first_verify and sess.get("post_code"):
-            await db.inc_verify_count(sess["post_code"])
+        if first_verify:
+            if sess.get("post_code"):
+                await db.inc_verify_count(sess["post_code"])
+            # Remember this verification — ads for THIS post unlock only this
+            # post (the remembered post is one per user — it does not leak to
+            # any other post).
+            try:
+                if sess.get("user_id") and sess.get("post_code"):
+                    await db.set_user_verified(
+                        sess["user_id"], sess["post_code"],
+                        quality_filter=sess.get("quality_filter") or "",
+                        mode="ads",
+                    )
+            except Exception:
+                pass
         return web.json_response({"status": "ok"})
 
     async def app_stats(_request: web.Request):

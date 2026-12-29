@@ -37,6 +37,7 @@ class Database:
         self.verify_count = self.db["verify_count"]
         self.mini_app_views = self.db["mini_app_views"]
         self.strikes = self.db["strikes"]
+        self.verified = self.db["verified_posts"]
         # Lightweight in-memory TTL cache (reduces MongoDB round-trips on free tier)
         self._settings_cache: Optional[dict[str, Any]] = None
         self._settings_cache_at: float = 0.0
@@ -544,6 +545,27 @@ class Database:
 
     async def update_verify_session(self, token: str, **kwargs):
         await self.verify.update_one({"token": token}, {"$set": kwargs})
+
+    # ---------- USER-VERIFIED POSTS (per-user memory of which post they unlocked) ----------
+    # One post per user — the most recently verified one. Ads/shortener for a
+    # post unlock ONLY that post: watching ads for one donghua must never
+    # unlock a different one.
+    async def set_user_verified(self, user_id: int, post_code: str, quality_filter: str = "", mode: str = "ads") -> None:
+        doc = {
+            "user_id": user_id,
+            "post_code": post_code,
+            "quality_filter": quality_filter or "",
+            "mode": mode or "ads",
+            "verified_at": int(time.time()),
+        }
+        await self.verified.update_one(
+            {"user_id": user_id},
+            {"$set": doc},
+            upsert=True,
+        )
+
+    async def get_user_verified(self, user_id: int) -> Optional[dict]:
+        return await self.verified.find_one({"user_id": user_id})
 
     # ---------- VERIFY COUNTERS (FileStore Token /count) ----------
     async def inc_verify_count(self, post_code: str) -> int:
