@@ -87,12 +87,17 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
   .ad-gate-count{font-size:2rem;font-weight:800;color:#93c5fd;letter-spacing:.02em;margin-bottom:14px}
   .ad-gate-count small{font-size:.78rem;color:#94a3b8;font-weight:600;letter-spacing:0}
   .ad-ok{background:#10b981;color:#04120a;border:none;border-radius:12px;padding:12px 20px;font-weight:800;cursor:pointer;font-size:.9rem}
-  .ads-done{display:none;position:fixed;inset:0;background:rgba(15,23,42,.97);z-index:40;align-items:center;justify-content:center;padding:22px;text-align:center}
+  .ads-done{display:none;position:fixed;inset:0;background:rgba(15,23,42,.97);z-index:40;align-items:center;justify-content:center;padding:22px}
   .ads-done.on{display:flex}
-  .ads-done h2{color:#10b981;margin:0 0 8px;font-size:1.4rem}
-  .ads-done p{color:#cbd5e1;font-size:.9rem;line-height:1.5;margin:0 0 16px}
-  .btn-continue{display:inline-block;background:#3b82f6;color:#fff;text-decoration:none;padding:12px 24px;border-radius:12px;font-weight:800;font-size:.95rem}
+  .ads-done-card{max-width:380px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:26px 22px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.45)}
+  .ads-done-ic{font-size:2.4rem;line-height:1;margin-bottom:10px}
+  .ads-done-card h2{color:#10b981;margin:0 0 8px;font-size:1.45rem;letter-spacing:.02em}
+  .ads-done-card p{color:#cbd5e1;font-size:.9rem;line-height:1.55;margin:0 0 16px}
+  .ads-done-hint{margin-top:16px;font-size:.7rem;color:#94a3b8;line-height:1.5}
+  .btn-continue{display:inline-block;background:#3b82f6;color:#fff;text-decoration:none;padding:14px 26px;border-radius:14px;font-weight:800;font-size:1.02rem;box-shadow:0 10px 30px rgba(59,130,246,.4);transition:transform .12s}
   .btn-continue:active{transform:scale(.97)}
+  .btn-continue:disabled{opacity:.6;cursor:default;box-shadow:none}
+  .ad-status b{color:#fbbf24}
 </style>
 </head>
 <body data-bot-username="@BOTUSERNAME@">
@@ -110,14 +115,14 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
   <div class="ad-status" id="adStatus" style="display:none">Watch at least 2 ads to open posts</div>
   <div class="grid" id="grid"></div>
   <div id="view-status">Recording view…</div>
-  <footer>File Store Premium · @Ayu_bots</footer>
+  <footer>File Store Premium · @BOTUSERNAME@</footer>
 </div>
 
 <!-- Ad gate overlay -->
 <div class="ad-gate" id="adGate">
   <div class="ad-gate-card">
     <h2>📺 Ads Required</h2>
-    <p>You need at least <b>2 ads</b> before opening a post from the Mini App.<br>
+    <p>You need at least <b><span id="gateNeed">2</span> ads</b> before opening a post from the Mini App.<br>
     Keep this tab open while the ads play.</p>
     <div class="ad-gate-count" id="adCount">0<small> / 2 ads</small></div>
     <div class="ad-gate-btns">
@@ -129,10 +134,13 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
 
 <!-- Ads mode: post verified / Get File -->
 <div class="ads-done" id="adsDone">
-  <h2>✅ Ads Complete</h2>
-  <p>You watched the required ads. Get your file now.</p>
-  <a class="btn-continue" id="getFileBtn" href="#" style="display:none">Get File</a>
-  <p style="margin-top:12px;font-size:.7rem;color:#94a3b8">If the button doesn't work, close this screen and tap the link in Telegram.</p>
+  <div class="ads-done-card">
+    <div class="ads-done-ic">✅</div>
+    <h2>Ads Complete</h2>
+    <p>You watched the required <b><span id="doneNeed">2</span> ads</b>.<br>Tap <b>Get File</b> to continue in Telegram and get your post.</p>
+    <a class="btn-continue" id="getFileBtn" href="#" style="display:none">Get File</a>
+    <p class="ads-done-hint">Button not working? Close this screen and tap the link in Telegram.</p>
+  </div>
 </div>
 
 <button class="btn-ad" id="adBtn" type="button">📺 Watch Ad</button>
@@ -222,6 +230,10 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     var belowMin = adCount < REQUIRED_ADS;
     var showGate = !!adToken && belowMin;
     if (countEl) countEl.innerHTML = adCount + '<small> / ' + REQUIRED_ADS + ' ads</small>';
+    var gateNeed = document.getElementById('gateNeed');
+    if (gateNeed) gateNeed.textContent = REQUIRED_ADS;
+    var doneNeed = document.getElementById('doneNeed');
+    if (doneNeed) doneNeed.textContent = REQUIRED_ADS;
     if (adStatus) adStatus.style.display = (adToken && belowMin) ? 'block' : 'none';
     if (gate) { if (showGate) { gate.classList.add('on'); } else { gate.classList.remove('on'); } }
   }
@@ -263,6 +275,44 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     }catch(e){}
     return false;
   }
+
+  function finishAds(token, botUsername, reason){
+    // The user has watched the required ads — show the done screen IMMEDIATELY.
+    // Never leave the page blank: regardless of what verify-ads returns, the
+    // done overlay must be the final state. The server-side verification is
+    // settled in the background.
+    clearInterval(adTimerId); adPlaying = false;
+    if (gate) gate.classList.remove('on');
+    if (floating) floating.style.display = 'none';
+    if (adStatus) adStatus.style.display = 'none';
+    if (doneOverlay) doneOverlay.classList.add('on');
+    var getFile = document.getElementById('getFileBtn');
+    if (getFile) {
+      var tgUrl = botUsername ? ('https://t.me/' + botUsername + '?start=v_' + encodeURIComponent(token)) : '';
+      getFile.setAttribute('href', tgUrl || '#');
+      getFile.style.display = 'inline-block';
+      getFile.disabled = false;
+      getFile.textContent = 'Get File';
+      getFile.onclick = function(e){
+        e.preventDefault();
+        // One-shot: disable right away so a stale click can't re-send another post.
+        var el = this;
+        el.disabled = true;
+        el.textContent = '✓ Opening your file…';
+        if (tgUrl) openUrl(tgUrl);
+      };
+    }
+    // Verify server-side in the background — never hide the done screen if
+    // this fails; the session already carries the count from ads-progress.
+    postJSON('/api/app/verify-ads', {token: token, ads: REQUIRED_ADS}).then(function(res){
+      try {
+        if (res && res.status === 'ok') { clearStoredCount(token); return; }
+      } catch(e){}
+      // Verification rejected (rare) — keep the done screen; the session
+      // already holds the progress, and the user can retry from Telegram.
+    }).catch(function(){});
+  }
+
   function playAd(){
     if (adPlaying) return;                     // one ad at a time
     if (adCount >= REQUIRED_ADS) return;        // complete — nothing left to play
@@ -279,8 +329,8 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
       countAd();
       updateAdBtn();
       if (adCount >= REQUIRED_ADS && adToken) {
-        // Ads complete — verify server-side, then show the Get File screen.
-        showAdsDone(adToken, document.body.getAttribute('data-bot-username') || '');
+        // Ads complete — show the done screen right away.
+        finishAds(adToken, document.body.getAttribute('data-bot-username') || '', 'ads-complete');
       }
     }, 1000);
   }
@@ -301,52 +351,9 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     }
   }
 
-  function showDoneOverlay(token, botUsername){
-    // Pure UI — no server call. Show the "Get File" button and hide the gate.
-    if (gate) gate.classList.remove('on');
-    if (floating) floating.style.display = 'none';
-    var done = document.getElementById('adsDone');
-    if (done) done.classList.add('on');
-    var getFile = document.getElementById('getFileBtn');
-    if (getFile) {
-      var tgUrl = botUsername ? ('https://t.me/' + botUsername + '?start=v_' + encodeURIComponent(token)) : '';
-      getFile.setAttribute('href', tgUrl || '#');
-      getFile.style.display = 'inline-block';
-      getFileBtn.onclick = function(e){
-        e.preventDefault();
-        // One-shot: disable right away so a stale click can't re-send another post.
-        var el = this;
-        el.disabled = true;
-        el.textContent = '✓ Opening your file…';
-        if (tgUrl) openUrl(tgUrl);
-      };
-    }
-  }
-
-  function showAdsDone(token, botUsername){
-    // Session just finished in-page: verify server-side, then show the "Get File" button.
-    if (gate) gate.classList.remove('on');
-    postJSON('/api/app/verify-ads', {token: token, ads: REQUIRED_ADS}).then(function(res){
-      var ok = res && res.status === 'ok';
-      if (!ok) {
-        // Verification rejected — stay in ads mode with the manual button visible.
-        var adStatusEl = document.getElementById('adStatus');
-        if (adStatusEl) { adStatusEl.style.display = 'block'; adStatusEl.textContent = 'Ads not completed yet — tap 📺 Watch Ad to finish.'; }
-        if (floating) { floating.style.display = 'none'; }
-        hideAdsDone();           // do NOT auto-show anything — stay in ads gate
-        updateGate();
-        updateAdBtn();
-        return;
-      }
-      clearStoredCount(token);
-      showDoneOverlay(token, botUsername);
-    });
-  }
-
   function setupAdsMode(){
     var token = getAdsToken();
     adToken = token;
-    hideAdsDone();
 
     var botUsername = document.body.getAttribute('data-bot-username') || '';
     if (searchBox) searchBox.style.display = 'none';
@@ -359,6 +366,13 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
     // never rewinds the counter to 0/2. The server session below is checked
     // next and is the source of truth (it survives even a full close/reopen).
     adCount = Math.min(REQUIRED_ADS, Math.max(0, getStoredCount(token)));
+    if (adCount >= REQUIRED_ADS) {
+      // Ads already complete in this tab — settle immediately, no gate.
+      if (gate) gate.classList.remove('on');
+      if (adStatus) adStatus.style.display = 'none';
+      finishAds(token, botUsername, 'restored-complete');
+      return;
+    }
     updateGate();
     updateAdBtn();
 
@@ -375,27 +389,22 @@ def _mini_app_page(title: str, bot_username: str = "") -> web.Response:
         adCount = liveCount;
         setStoredCount(token, adCount);
       }
-      if (ok && res.verified) {
-        // Already verified — don't re-run or re-count ads, straight to Get File.
-        adCount = REQUIRED_ADS;
-        clearStoredCount(token);
-        hideAdsDone();
-        showDoneOverlay(token, botUsername);
+      var verified = ok && res.verified;
+      var done = !!verified || adCount >= REQUIRED_ADS;
+      if (done) {
+        // Verified server-side or counted complete — finish immediately.
+        // Never strand the user on a blank screen.
+        if (adCount < REQUIRED_ADS) { adCount = REQUIRED_ADS; }
+        finishAds(token, botUsername, verified ? 'verified' : 'restored-complete');
         return;
       }
       updateGate();
       updateAdBtn();
-      if (adCount >= REQUIRED_ADS) {
-        // Count is already complete (e.g. session ended before verification
-        // landed) — verify once, then show the done screen.
-        showAdsDone(token, botUsername);
-        return;
-      }
       // No auto-play: the user clicks 📺 Watch Ad each time. Nothing starts
       // on its own — no auto-run, no redirect, no loop.
     }).catch(function(){
       if (adToken !== token) return;
-      if (adCount >= REQUIRED_ADS) { showAdsDone(token, botUsername); return; }
+      if (adCount >= REQUIRED_ADS) { finishAds(token, botUsername, 'offline-complete'); return; }
       updateGate();
       updateAdBtn();
     });
