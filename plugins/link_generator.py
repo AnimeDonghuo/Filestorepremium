@@ -1,7 +1,10 @@
 import asyncio
+import logging
 import re
 import aiohttp
 from pyrogram import Client, filters
+
+log = logging.getLogger(__name__)
 from pyrogram.types import Message, InlineKeyboardMarkup
 from database import db
 from utils.filters import admin_filter
@@ -87,15 +90,21 @@ async def _download_cover(url: str) -> bytes | None:
     if not url:
         return None
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=30),
+            headers={"User-Agent": "FileStorePremium/api"},
+        ) as session:
             async with session.get(url) as resp:
                 if resp.status != 200:
+                    log.warning("poster download HTTP %s for %s", resp.status, url)
                     return None
                 data = await resp.read()
                 if len(data) < 200 or len(data) > 12 * 1024 * 1024:
+                    log.warning("poster download rejected (size %s) for %s", len(data), url)
                     return None
                 return data
-    except Exception:
+    except Exception as e:
+        log.warning("poster download failed for %s: %s", url, e)
         return None
 
 

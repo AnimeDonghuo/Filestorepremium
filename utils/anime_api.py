@@ -1,6 +1,9 @@
+import logging
 import re
 from typing import Optional
 import aiohttp
+
+log = logging.getLogger(__name__)
 
 ANILIST_URL = "https://graphql.anilist.co"
 ANILIST_QUERY = """
@@ -35,26 +38,61 @@ query ($search: String) {
 
 
 async def fetch_anime_info(name: str) -> Optional[dict]:
-    """Search by name only (no season required) using AniList GraphQL, fallback to Jikan."""
+    """Search by name only (no season required) using AniList GraphQL, fallback to Jikan.
+
+    Three cases:
+      - AniList has a usable entry (with a cover) -> return it.
+      - AniList has an entry but no cover image (common for donghua) ->
+        fill the missing cover/enrichment from Jikan (MyAnimeList mirror).
+      - AniList missed or failed -> Jikan is the only source.
+    """
     info = await _fetch_anilist(name)
-    if info:
+    if info and info.get("cover"):
         return info
-    return await _fetch_jikan(name)
+    jikan = await _fetch_jikan(name)
+    if not info:
+        # AniList failed entirely — Jikan is the only source.
+        return jikan
+    if jikan:
+        # AniList had a usable entry but no cover — enrich from Jikan.
+        if not info.get("cover") and jikan.get("cover"):
+            info["cover"] = jikan["cover"]
+        for k in ("score", "genres", "synopsis", "status", "episodes", "latest_season"):
+            if not info.get(k) and jikan.get(k):
+                info[k] = jikan[k]
+        if not info.get("synonyms") and jikan.get("synonyms"):
+            info["synonyms"] = jikan["synonyms"]
+        # Prefer whichever source has a usable cover; otherwise keep AniList's.
+        if info.get("cover"):
+            return info
+        return jikan if jikan.get("cover") else info
+    # Both sources failed/empty — hand back whatever AniList gave (a caption
+    # with no cover still posts faster than a dead-end).
+    return info
 
 
 async def _fetch_anilist(name: str) -> Optional[dict]:
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.post(
                 ANILIST_URL,
                 json={"query": ANILIST_QUERY, "variables": {"search": name}},
             ) as resp:
                 if resp.status != 200:
+                    log.warning("AniList HTTP %s for %r", resp.status, name)
                     return None
                 data = await resp.json()
+        if data.get("errors"):
+            log.warning("AniList errors for %r: %s", name, data["errors"])
         media = (data.get("data") or {}).get("Media")
         if not media:
+            log.info("AniList returned no media for %r", name)
             return None
+        # AniList occasionally returns a list of matches for loose searches.
+        if isinstance(media, list):
+            media = media[0] if media else None
+            if not media:
+                return None
         title_obj = media.get("title") or {}
         title = title_obj.get("english") or title_obj.get("romaji") or name
         synonyms = list(
@@ -103,22 +141,26 @@ async def _fetch_anilist(name: str) -> Optional[dict]:
             "seasons": seasons,
             "latest_season": latest_season,
         }
-    except Exception:
+    except Exception as e:
+        log.warning("anilist fetch failed for %r: %s", name, e)
         return None
 
 
 async def _fetch_jikan(name: str) -> Optional[dict]:
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
             async with session.get(
                 "https://api.jikan.moe/v4/anime",
                 params={"q": name, "limit": 1},
+                headers={"User-Agent": "FileStorePremium/api"},
             ) as resp:
                 if resp.status != 200:
+                    log.warning("Jikan HTTP %s for %r", resp.status, name)
                     return None
                 data = await resp.json()
         items = data.get("data") or []
         if not items:
+            log.info("Jikan returned no items for %r", name)
             return None
         m = items[0]
         title = m.get("title_english") or m.get("title") or name
@@ -155,7 +197,8 @@ async def _fetch_jikan(name: str) -> Optional[dict]:
             "seasons": seasons,
             "latest_season": _latest_season(title, seasons),
         }
-    except Exception:
+    except Exception as e:
+        log.warning("jikan fetch failed for %r: %s", name, e)
         return None
 
 
