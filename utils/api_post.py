@@ -3,11 +3,14 @@ and registers it as a downloadable post with name/season/episode/quality.
 
 Used by the web /api/post endpoint (the Mini App / external site hook).
 """
+import logging
 import os
 import tempfile
 import time
 
 import aiohttp
+
+log = logging.getLogger(__name__)
 
 import config
 from database import db
@@ -23,25 +26,75 @@ _EXT_BY_MIME = {
     "image/png": ".png",
     "image/gif": ".gif",
     "image/webp": ".webp",
+    "image/bmp": ".bmp",
     "video/mp4": ".mp4",
     "video/webm": ".webm",
     "video/mkv": ".mkv",
     "video/avi": ".avi",
     "video/mov": ".mov",
+    "video/x-ms-wmv": ".wmv",
+    "video/3gpp": ".3gp",
+    "application/mp4": ".mp4",
     "audio/mpeg": ".mp3",
     "audio/mp4": ".m4a",
     "audio/wav": ".wav",
+    "audio/ogg": ".ogg",
+    "audio/flac": ".flac",
     "application/pdf": ".pdf",
     "application/zip": ".zip",
     "application/x-rar-compressed": ".rar",
+    "application/x-7z-compressed": ".7z",
+    "application/x-zip-compressed": ".zip",
 }
-_VIDEO_EXT = {".mp4", ".webm", ".mkv", ".avi", ".mov", ".wmv", ".flv"}
-_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
+_VIDEO_EXT = {".mp4", ".webm", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".3gp"}
+_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".svg"}
+
+# Download links (/dl/…) frequently serve application/octet-stream — detect
+# the real file type from the file's magic bytes instead of trusting headers.
+def _sniff_ext(head: bytes) -> str:
+    if head[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ".webp"
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return ".wav"
+    if head[4:8] == b"ftyp":
+        return ".mp4"
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        return ".mkv"
+    if head[:4] == b"%PDF":
+        return ".pdf"
+    if head[:4] == b"PK\x03\x04" or head[:4] == b"PK\x05\x06":
+        return ".zip"
+    if head[:7] == b"Rar!\x1a\x07" or head[:4] == b"Rar!":
+        return ".rar"
+    if head[:3] == b"ID3" or head[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+        return ".mp3"
+    if head[:4] == b"OggS":
+        return ".ogg"
+    if head[:4] == b"fLaC":
+        return ".flac"
+    return ""
+
+
+# Realistic UA so file hosts / CDNs don't reject the download with 403s.
+_DOWNLOAD_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+)
 
 
 def _safe_name(url: str) -> str:
     path = url.split("?")[0]
     return os.path.basename(path) or "api_post.bin"
+
+
+class _TooLarge(Exception):
+    pass
 
 
 async def create_and_link(client, job: dict) -> dict:
@@ -77,38 +130,63 @@ async def create_and_link(client, job: dict) -> dict:
         return {"status": "error", "error": "no primary DB channel configured"}
 
     # --- download the file first (fails fast with a clean error) ---
+    # Redirects are followed automatically; the final URL's path and the file
+    # bytes speak louder than the original /dl/... wrapper URL (which often
+    # serves application/octet-stream).
     tmp_path = None
     try:
-        tmp_path = None
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as session:
-            async with session.get(url, headers={"User-Agent": "FileStorePremium/api"}) as resp:
+        raw_path = None
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=180, sock_read=60),
+            headers={"User-Agent": _DOWNLOAD_UA},
+        ) as session:
+            async with session.get(url, max_redirects=10) as resp:
                 if resp.status != 200:
+                    log.warning("api_post download HTTP %s for %s", resp.status, url)
                     return {"status": "error", "error": f"URL returned HTTP {resp.status}"}
+                final_url = str(resp.url)
                 content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-                ext = _EXT_BY_MIME.get(content_type)
-                if not ext:
-                    m_ext = os.path.splitext(_safe_name(url))[1].lower()
-                    ext = m_ext or ".bin"
-                tmp = tempfile.NamedTemporaryFile(suffix=ext, delete=False)
-                tmp_path = tmp.name
+                raw_path = tempfile.NamedTemporaryFile(suffix=".bin", delete=False).name
                 size = 0
-                async for chunk in resp.content.iter_chunked(65536):
-                    tmp.write(chunk)
-                    size += len(chunk)
-                    if size > MAX_BYTES:
-                        tmp.close()
-                        os.unlink(tmp_path)
-                        return {"status": "error", "error": "file too large (max 500 MB)"}
-                tmp.close()
+                with open(raw_path, "wb") as f:
+                    async for chunk in resp.content.iter_chunked(65536):
+                        size += len(chunk)
+                        if size > MAX_BYTES:
+                            raise _TooLarge("file too large (max 500 MB)")
+                        f.write(chunk)
         if size == 0:
-            os.unlink(tmp_path)
+            os.unlink(raw_path)
+            log.warning("api_post download empty for %s", url)
             return {"status": "error", "error": "downloaded file is empty"}
+        # Sniff magic bytes for the real extension; fall back to MIME, then
+        # to the final URL path (e.g. a redirected download link).
+        with open(raw_path, "rb") as f:
+            head = f.read(1024)
+        ext = _sniff_ext(head) or _EXT_BY_MIME.get(content_type)
+        if not ext:
+            m_ext = os.path.splitext(_safe_name(final_url))[1].lower()
+            if m_ext in (".bin", ".dat"):
+                m_ext = ""
+            ext = m_ext or ".bin"
+        tmp_path = raw_path[:-4] + ext if raw_path.endswith(".bin") else raw_path + ext
+        os.rename(raw_path, tmp_path)
+    except _TooLarge as e:
+        try:
+            if raw_path and os.path.exists(raw_path):
+                os.unlink(raw_path)
+        except Exception:
+            pass
+        log.warning("api_post download rejected for %s: %s", url, e)
+        return {"status": "error", "error": str(e)}
     except Exception as e:
         try:
             if tmp_path and os.path.exists(tmp_path):
                 os.unlink(tmp_path)
-        finally:
+            elif raw_path and os.path.exists(raw_path):
+                os.unlink(raw_path)
+        except Exception:
             pass
+        log.warning("api_post download failed for %s: %s", url, e)
         return {"status": "error", "error": f"download failed: {e}"}
 
     # --- media type classification ---
