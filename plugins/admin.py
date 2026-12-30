@@ -31,6 +31,7 @@ ADMIN_VISIBLE_EXTRA_COMMANDS = [
     BotCommand("commands", "Show all commands"),
     BotCommand("genlink", "Generate single file link"),
     BotCommand("batch", "Generate batch link"),
+    BotCommand("vipbatch", "Generate VIP-only batch link"),
     BotCommand("custom_batch", "Generate custom batch link"),
     BotCommand("addpremium", "Add VIP to a user"),
     BotCommand("delpremium", "Remove VIP from a user"),
@@ -150,7 +151,7 @@ async def commands_cmd(_, message: Message):
         await message.reply_text(
             "<b>Bot Commands — Owner</b>\n\n"
             "<b>Files & Posts:</b>\n"
-            "/genlink, /batch, /nbatch, /custom_batch, /search, /start\n"
+            "/genlink, /batch, /vipbatch, /nbatch, /custom_batch, /search, /start\n"
             "/setpic, /getpic, /delpic (/delpic all), /listpics\n"
             "/addalias, /aliases, /delalias\n"
             "/delpost\n\n"
@@ -175,7 +176,7 @@ async def commands_cmd(_, message: Message):
     await message.reply_text(
         "<b>Bot Commands — Admin</b>\n\n"
         "<b>Files & Posts:</b>\n"
-        "/genlink, /batch, /nbatch, /custom_batch, /search, /start\n\n"
+        "/genlink, /batch, /vipbatch, /nbatch, /custom_batch, /search, /start\n\n"
         "<b>Premium & Codes:</b>\n"
         "/addpremium, /delpremium, /premiumusers\n"
         "/genpre, /redeem, /profile, /myplan\n\n"

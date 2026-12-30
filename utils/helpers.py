@@ -330,7 +330,31 @@ def sign_token(user_id: int, post_code: str, mode: str) -> str:
     return f"{nonce}_{sig}"
 
 
-def check_access_window(uploaded_at: int, free_after_hours: float = 3.0, relock_after_days: float = 20.0) -> tuple[str, int]:
+def vip_gated_qualities(qualities: list[str] | set[str] | None) -> list[str]:
+    """Top qualities of a post that are reserved for VIP plan holders.
+
+    Qualities are normalized and sorted ascending (360p < 480p < … < 2160p).
+    When the top quality is 2160p (4K) the top two (1440p + 2160p) are
+    VIP-only; otherwise only the single top quality is VIP-only (e.g. a
+    480p–1080p post gates only 1080p).
+    """
+    norm: list[str] = []
+    for q in (qualities or []):
+        t = (q or "").strip().lower()
+        if not t:
+            continue
+        t = t.split("-")[0]
+        t = {"4k": "2160p", "uhd": "2160p", "2k": "1440p", "qhd": "1440p"}.get(t, t)
+        norm.append(t)
+    qs = sorted(set(norm), key=quality_sort_key)
+    if not qs:
+        return []
+    if quality_sort_key(qs[-1]) >= 2160:
+        return qs[-2:] if len(qs) >= 2 else qs[-1:]
+    return [qs[-1]]
+
+
+def check_access_window(uploaded_at: int, free_after_hours: float = 5.0, relock_after_days: float = 1.0) -> tuple[str, int]:
     """
     Returns (state, remaining_seconds_until_free):
       - 'locked_new': 0 to free_after_hours (verification required, shows countdown)

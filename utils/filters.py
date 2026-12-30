@@ -27,7 +27,7 @@ OWNER_ONLY_COMMANDS_SET = frozenset({
 
 # Admin-visible commands (owner + admins; never for normal users).
 ADMIN_VISIBLE_COMMANDS_SET = frozenset({
-    "commands", "genlink", "batch", "nbatch", "custom_batch",
+    "commands", "genlink", "batch", "nbatch", "vipbatch", "custom_batch",
     "addpremium", "delpremium", "remove_premium",
     "premiumusers", "premium_users", "genpre",
     "settings", "shortner", "setads", "dlt_time", "check_dlt_time",

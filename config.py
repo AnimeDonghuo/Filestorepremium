@@ -42,8 +42,8 @@ API_POST_TOKEN = os.environ.get("API_POST_TOKEN", "").strip()
 
 WORKERS = int(os.environ.get("WORKERS", "4"))
 MIN_SHORTENER_SECONDS = int(os.environ.get("MIN_SHORTENER_SECONDS", "10"))
-FREE_AFTER_HOURS = float(os.environ.get("FREE_AFTER_HOURS", "3"))
-RELOCK_AFTER_DAYS = float(os.environ.get("RELOCK_AFTER_DAYS", "20"))
+FREE_AFTER_HOURS = float(os.environ.get("FREE_AFTER_HOURS", "5"))
+RELOCK_AFTER_DAYS = float(os.environ.get("RELOCK_AFTER_DAYS", "1"))
 
 # Default messages
 DEFAULT_START_MSG = (

@@ -183,6 +183,7 @@ async def _help_text(user, query=None) -> str:
             "<b>Posts & Files:</b>\n"
             "/genlink — generate link from a file reply\n"
             "/batch — batch link from message range\n"
+            "/vipbatch — VIP-only batch link (no ads/verification)\n"
             "/custom_batch — custom batch link\n"
             "/setpic · getpic · delpic · listpics · addalias · aliases · delalias\n"
             "/delpost — delete a post so it won't appear in inline/search\n\n"

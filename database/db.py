@@ -140,6 +140,21 @@ class Database:
             return dict(defaults)
         for k, v in defaults.items():
             doc.setdefault(k, v)
+        # One-time migration: the access window was 3h free / 20d re-lock.
+        # Bump the *legacy defaults* (and only those — a deliberately-set
+        # other window is never overwritten) to the new 5h / 1d window.
+        if doc.get("access_window_v2") is not True:
+            if doc.get("free_after_hours") == 3 and doc.get("relock_after_days") == 20:
+                await self.settings.update_one(
+                    {"_id": "global"},
+                    {"$set": {"free_after_hours": config.FREE_AFTER_HOURS, "relock_after_days": config.RELOCK_AFTER_DAYS}},
+                )
+                doc["free_after_hours"] = config.FREE_AFTER_HOURS
+                doc["relock_after_days"] = config.RELOCK_AFTER_DAYS
+            await self.settings.update_one(
+                {"_id": "global"}, {"$set": {"access_window_v2": True}}
+            )
+            doc["access_window_v2"] = True
         self._settings_cache = doc
         self._settings_cache_at = now
         return dict(doc)

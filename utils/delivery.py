@@ -11,7 +11,7 @@ from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, 
 
 from database import db
 from utils.filters import get_missing_fsubs
-from utils.helpers import check_access_window, format_duration, sign_token
+from utils.helpers import check_access_window, format_duration, sign_token, quality_sort_key, vip_gated_qualities
 import config
 
 # Per-user cooldown so clicking a search result / link button quickly after
@@ -40,16 +40,54 @@ async def _auto_delete_later(client: Client, chat_id: int, msg_ids: list[int], n
         pass
 
 
-async def _deliver_post(client: Client, user_id: int, message: Message, post: dict, quality_filter: str | None = None):
+async def _send_vip_prompt(client: Client, message: Message, post: dict, quality_filter: str | None = None):
+    """Plan-only prompt — VIP-only posts / VIP-gated qualities.
+
+    Deliberately offers no ads / shortener / verification path: these
+    qualities are reserved for VIP plan holders.
+    """
+    settings = await db.get_settings()
+    buttons = []
+    if settings.get("plan_enabled"):
+        buttons.append([InlineKeyboardButton("⭐ Show VIP Plan", callback_data="show_plan")])
+    title = post.get("title", "File")
+    if post.get("vip"):
+        headline = f"<b>🔒 {title} is VIP-only</b>\n"
+        body = "Only VIP plan holders can watch this release — no ads, no verification."
+    elif quality_filter:
+        headline = f"<b>🔒 {quality_filter} is a VIP-only quality</b>\n"
+        body = "The top quality of a release is reserved for VIP plan holders. Lower qualities are free."
+    else:
+        headline = f"<b>🔒 {title} — the complete release is VIP-only</b>\n"
+        body = "Only VIP plan holders can get every file. Lower-quality buttons stay free for everyone."
+    await message.reply_text(
+        headline + "\n<i>" + body + "</i>",
+        reply_markup=InlineKeyboardMarkup(buttons) if buttons else None,
+    )
+
+
+async def _deliver_post(client: Client, user_id: int, message: Message, post: dict, quality_filter: str | None = None, exclude_qualities: set[str] | list | None = None):
     settings = await db.get_settings()
     db_ch = post.get("db_channel_id") or await db.get_primary_db_channel()
-    msg_ids = post.get("msg_ids") or []
+    msg_ids = list(post.get("msg_ids") or [])
     if quality_filter:
         msg_qualities = post.get("msg_qualities") or {}
         # Only filter when the post actually recorded per-file qualities
         # (older posts without them fall back to full delivery).
         if msg_qualities:
             msg_ids = [mid for mid in msg_ids if str(msg_qualities.get(str(mid), "")) == quality_filter]
+    if exclude_qualities:
+        exclude_keys = {quality_sort_key(q) for q in exclude_qualities if q}
+        msg_qualities = post.get("msg_qualities") or {}
+        msg_ids = [
+            mid for mid in msg_ids
+            if not msg_qualities or quality_sort_key(msg_qualities.get(str(mid), "")) not in exclude_keys
+        ]
+    if not msg_ids:
+        # Everything left for this user is VIP-gated — show the plan prompt
+        # instead of an empty delivery.
+        await _send_vip_prompt(client, message, post, quality_filter)
+        return False
     protect = settings.get("protect_content", False)
     hide_cap = settings.get("hide_caption", False)
     custom_cap = settings.get("custom_caption", "")
@@ -195,31 +233,62 @@ async def deliver_post(client: Client, message: Message, post: dict, *, check_de
         await _send_fsub_prompt(client, message, missing, post.get("code", ""), user=user)
         return False
 
-    # 2. VIP / Owner direct access
-    if user.id == config.OWNER_ID or await db.is_premium(user.id):
+    # Quality list (sorted ascending) and the VIP-gated set:
+    # top quality → VIP-only (top two when the top is 4K).
+    msg_qualities = post.get("msg_qualities") or {}
+    post_qualities = sorted(set(msg_qualities.values()) or set(post.get("qualities") or []), key=quality_sort_key)
+    gated = vip_gated_qualities(post_qualities)
+    gated_keys = {quality_sort_key(q) for q in gated}
+    is_vip = user.id == config.OWNER_ID or await db.is_premium(user.id)
+
+    # 2. VIP-only post (created via /vipbatch) — no free window, no
+    # ads/shortener: owner/VIP holders get it directly, everyone else sees
+    # the plan prompt.
+    if post.get("vip"):
+        if is_vip:
+            await _deliver_post(client, user.id, message, post, quality_filter=quality_filter)
+            return True
+        await _send_vip_prompt(client, message, post)
+        return True
+
+    # 3. Quality VIP gating — the VIP-gated qualities are never unlocked by
+    # ads/shortener/window. Non-VIP users who click one get the plan prompt.
+    if quality_filter and quality_sort_key(quality_filter) in gated_keys and not is_vip:
+        await _send_vip_prompt(client, message, post, quality_filter=quality_filter)
+        return True
+
+    # The plain Download / Watch button delivers the complete release (all
+    # files) — reserved for VIP. The per-quality buttons remain available.
+    if not quality_filter and gated and not is_vip:
+        await _send_vip_prompt(client, message, post)
+        return True
+
+    # 4. VIP / Owner direct access
+    if is_vip:
         await _deliver_post(client, user.id, message, post, quality_filter=quality_filter)
         return True
 
-    # 2b. Verified — the shortener/ads check was already completed for this
+    # 5. Verified — the shortener/ads check was already completed for this
     # post; deliver the file right away instead of re-showing the menu.
+    # VIP-gated qualities are never delivered through this path.
     if verified:
-        await _deliver_post(client, user.id, message, post, quality_filter=quality_filter)
+        await _deliver_post(client, user.id, message, post, quality_filter=quality_filter, exclude_qualities=gated)
         return True
 
-    # 2c. Remembered verification — the bot remembers which post this user
+    # 6. Remembered verification — the bot remembers which post this user
     # unlocked via ads/shortener. It delivers ONLY that post — ads for another
     # post never unlock this one, and the record is one post per user (the
-    # most recently verified).
+    # most recently verified). VIP-gated qualities stay locked.
     try:
         rec = await db.get_user_verified(user.id)
         if rec and rec.get("post_code") == post["code"]:
             if not quality_filter or (rec.get("quality_filter") or "") == quality_filter:
-                await _deliver_post(client, user.id, message, post, quality_filter=quality_filter)
+                await _deliver_post(client, user.id, message, post, quality_filter=quality_filter, exclude_qualities=gated)
                 return True
     except Exception:
         pass
 
-    # 3. 0-3h locked -> 3h-20d free -> 20d+ locked
+    # 7. 5h free window → 1 day re-lock
     settings = await db.get_settings()
     state, remaining = check_access_window(
         post.get("uploaded_at", int(time.time())),
@@ -227,7 +296,7 @@ async def deliver_post(client: Client, message: Message, post: dict, *, check_de
         settings.get("relock_after_days", config.RELOCK_AFTER_DAYS),
     )
     if state == "free":
-        await _deliver_post(client, user.id, message, post, quality_filter=quality_filter)
+        await _deliver_post(client, user.id, message, post, quality_filter=quality_filter, exclude_qualities=gated)
         return True
     await _send_verification_menu(client, message, post, state, remaining, user=user, quality_filter=quality_filter)
     return True

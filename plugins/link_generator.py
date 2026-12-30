@@ -129,6 +129,7 @@ async def _post_artifacts(client: Client, message: Message, payload: dict, photo
         "episodes": payload.get("episodes"),
         "anilist_id": payload.get("anilist_id"),
         "mal_id": payload.get("mal_id"),
+        "vip": bool(payload.get("vip")),
     })
     link = f"https://t.me/{client.me.username}?start={code}"
     kb = _build_kb(code, qualities, link)
@@ -137,6 +138,8 @@ async def _post_artifacts(client: Client, message: Message, payload: dict, photo
         f"<b>Link:</b> <code>{link}</code>\n"
         f"<b>Inline Code:</b> <code>@{client.me.username} {code}</code>"
     )
+    if payload.get("vip"):
+        caption = "<b>🔒 VIP-only release — no ads, no verification</b>\n\n" + caption
     return code, link, kb, caption
 
 
@@ -174,6 +177,7 @@ async def _create_auto_post(
     msgs: list | None = None,
     ep_override: str = "",
     quality_override: str = "",
+    vip: bool = False,
 ):
     base_name = extract_title_name(raw_name)
     season, ep = extract_season_episode(raw_name)
@@ -204,28 +208,26 @@ async def _create_auto_post(
     slug = slugify(base_name)
     powered_by = await _channel_powered_by(client, db_channel_id)
 
-    # --- saved poster FIRST (fast path, avoids a slow API fetch entirely) ---
-    pic_doc = await db.find_pic(slug)
-    # --- AniList API for metadata / info block (skipped when the saved poster
-    #     gives everything we need — keeps the flow fast) ---
-    info = None if pic_doc else await fetch_anime_info(base_name)
+    # --- metadata from the API (always fetched — the saved poster is only the
+    #     photo source, never a reason to drop the info block) ---
+    info = await fetch_anime_info(base_name)
     latest_season = (info or {}).get("latest_season") or ""
 
     if info:
-        title = info["title"]
-        title_slug = slugify(title)
+        # The file description name is used permanently — the API's English
+        # title never replaces it (title / slug / caption all use it).
+        title = base_name
+        title_slug = slug
         synonyms = [slugify(s) for s in info.get("synonyms", []) if slugify(s)]
-        all_aliases = list({slug, title_slug, *synonyms})
+        all_aliases = list({slug, *synonyms})
         caption = format_auto_post(
-            info, base_name,
+            {**info, "title": base_name}, base_name,
             season=season,
             episode=ep,
             quality=quality_label,
             powered_by=powered_by,
             ep_total=ep_total,
         )
-        if not pic_doc:
-            pic_doc = await db.find_pic(title_slug, aliases=all_aliases, anilist_id=info.get("anilist_id"))
         cover = info.get("cover", "")
         anilist_id = info.get("anilist_id")
         mal_id = info.get("mal_id")
@@ -235,11 +237,12 @@ async def _create_auto_post(
         title_slug = slug
         all_aliases = [slug]
         caption = _minimal_caption(title, season, ep, quality_label, powered_by, ep_total=ep_total)
-        if not pic_doc:
-            pic_doc = await db.find_pic(slug)
         cover = ""
         anilist_id = None
         mal_id = None
+
+    # Saved poster lookup — base slug first, then API synonyms/anilist id.
+    pic_doc = await db.find_pic(slug, aliases=all_aliases, anilist_id=anilist_id)
 
     # Metadata: filename season wins; otherwise the latest season from the API
     # (e.g. a full-series release post shows 'S7' / 'Season 7', not nothing).
@@ -265,6 +268,7 @@ async def _create_auto_post(
         "quality": quality_label,
         "latest_season": latest_season,
         "episodes": info.get("episodes") if info else None,
+        "vip": vip,
     }
 
     if pic_doc:
@@ -370,11 +374,15 @@ async def genlink_cmd(client: Client, message: Message):
     await _create_auto_post(client, message, db_ch, [mid], raw_name, msgs=[msg] if msg else None)
 
 
-@Client.on_message(filters.command(["batch", "nbatch"]) & filters.private & admin_filter)
-@db_guard
-async def batch_cmd(client: Client, message: Message):
+async def _run_batch(client: Client, message: Message, vip: bool = False):
+    """Shared /batch + /vipbatch pipeline: one DB channel, one range.
+
+    ``vip=True`` marks the post VIP-only — no free window, no ads/shortener;
+    only VIP plan holders (and owners) can watch it.
+    """
+    cmd = "/vipbatch" if vip else "/batch"
     if len(message.command) < 3:
-        await message.reply_text("Usage: <code>/batch &lt;first_msg_id_or_link&gt; &lt;last_msg_id_or_link&gt;</code>")
+        await message.reply_text(f"Usage: <code>{cmd} &lt;first_msg_id_or_link&gt; &lt;last_msg_id_or_link&gt;</code>")
         return
     first_chan, first_id = parse_db_link(message.command[1])
     last_chan, last_id = parse_db_link(message.command[2])
@@ -390,7 +398,7 @@ async def batch_cmd(client: Client, message: Message):
     if first_chan and last_chan and first_chan != last_chan:
         await message.reply_text(
             "These files look like they live in two different DB channels.\n"
-            "A batch spans one DB channel only — run one /batch per channel."
+            f"A batch spans one DB channel only — run one {cmd} per channel."
         )
         return
     # Same channel (or no links — bare ids) — first link wins, bare ids fall back to primary.
@@ -419,7 +427,20 @@ async def batch_cmd(client: Client, message: Message):
         client, message, db_ch, msg_ids, raw_name,
         msgs=msgs,
         ep_override=ep or None,
+        vip=vip,
     )
+
+
+@Client.on_message(filters.command(["batch", "nbatch"]) & filters.private & admin_filter)
+@db_guard
+async def batch_cmd(client: Client, message: Message):
+    await _run_batch(client, message, vip=False)
+
+
+@Client.on_message(filters.command("vipbatch") & filters.private & admin_filter)
+@db_guard
+async def vipbatch_cmd(client: Client, message: Message):
+    await _run_batch(client, message, vip=True)
 
 
 @Client.on_message(filters.command("custom_batch") & filters.private & admin_filter)
