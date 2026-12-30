@@ -108,21 +108,20 @@ def _plan_price(seconds: int) -> tuple[int, int]:
     return est, est
 
 
-@Client.on_callback_query(filters.regex("^show_plan$"))
-@db_guard
-async def show_plan_cb(_, query: CallbackQuery):
-    settings = await db.get_settings()
-    msg = settings.get("plan_msg") or config.DEFAULT_PLAN_MSG
-    pic = settings.get("plan_pic") or ""
-    durations = settings.get("plan_durations") or [
+def _plan_durations(settings: dict) -> list[dict]:
+    return settings.get("plan_durations") or [
         {"label": "1 Month", "seconds": 30 * 86400, "price": 50},
         {"label": "3 Months", "seconds": 90 * 86400, "price": 125},
         {"label": "6 Months", "seconds": 180 * 86400, "price": 250},
         {"label": "1 Year", "seconds": 365 * 86400, "price": 500},
     ]
+
+
+def _plan_rows(settings: dict, trial_used: bool = False) -> list[list[InlineKeyboardButton]]:
+    """Plan panel rows: plans, 1-day free trial (once), payment, close."""
     rows = []
     row = []
-    for d in durations:
+    for d in _plan_durations(settings):
         secs = int(d["seconds"])
         price = d.get("price")
         inr = int(price) if price is not None else _plan_price(secs)[0]
@@ -132,8 +131,25 @@ async def show_plan_cb(_, query: CallbackQuery):
             row = []
     if row:
         rows.append(row)
+    if not trial_used:
+        rows.append([InlineKeyboardButton("🎁 1-Day Free Trial — FREE", callback_data="trial_claim")])
     rows.append([InlineKeyboardButton("Send Payment Screenshot", callback_data="send_payment_ss")])
     rows.append([InlineKeyboardButton("Close", callback_data="close_msg")])
+    return rows
+
+
+@Client.on_callback_query(filters.regex("^show_plan$"))
+@db_guard
+async def show_plan_cb(_, query: CallbackQuery):
+    settings = await db.get_settings()
+    msg = settings.get("plan_msg") or config.DEFAULT_PLAN_MSG
+    pic = settings.get("plan_pic") or ""
+    trial_used = False
+    try:
+        trial_used = await db.has_trial(query.from_user.id)
+    except Exception:
+        pass
+    rows = _plan_rows(settings, trial_used=trial_used)
     kb = InlineKeyboardMarkup(rows)
 
     # Back from the payment / selection panel: take the user back in place —
@@ -182,6 +198,100 @@ async def show_plan_cb(_, query: CallbackQuery):
     else:
         await query.message.reply_text(msg, reply_markup=kb)
     await query.answer()
+
+
+# ---------- 1-DAY FREE TRIAL (once per account) ----------
+_TRIAL_SECONDS = 86400  # 1 day
+
+
+def _trial_buttons(used: bool = False) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⬅️ Back to Plans", callback_data="show_plan")],
+    ]) if used else InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Claim 1-Day Free Trial", callback_data="trial_use")],
+        [InlineKeyboardButton("⬅️ Back to Plans", callback_data="show_plan")],
+    ])
+
+
+@Client.on_callback_query(filters.regex("^trial_claim$"))
+@db_guard
+async def trial_claim_cb(client: Client, query: CallbackQuery):
+    """Show the claim confirmation for the 1-day free trial.
+
+    The trial is visible once per account; if it was already claimed the
+    button is hidden and this callback refuses — no exceptions.
+    """
+    uid = query.from_user.id
+    try:
+        used = await db.has_trial(uid)
+    except Exception:
+        used = False
+    if used:
+        await query.answer("You already claimed your 1-day free trial — it can only be claimed once per account.", show_alert=True)
+        # Refresh the plan panel without the trial button.
+        try:
+            settings = await db.get_settings()
+            msg = settings.get("plan_msg") or config.DEFAULT_PLAN_MSG
+            if query.message.photo:
+                await query.message.edit_caption(msg, reply_markup=InlineKeyboardMarkup(_plan_rows(settings, trial_used=True)))
+            else:
+                await query.message.edit_text(msg, reply_markup=InlineKeyboardMarkup(_plan_rows(settings, trial_used=True)))
+        except Exception:
+            pass
+        return
+    text = (
+        "<b>🎁 Free 1-Day VIP Trial</b>\n\n"
+        "Tap the button below to claim your <b>1-day VIP trial</b> — no payment, once per account.\n"
+        "You get <b>instant VIP</b> for 1 day."
+    )
+    try:
+        if query.message.photo:
+            # Keep the existing plan photo; replace the caption only.
+            await query.message.edit_caption(text, reply_markup=_trial_buttons())
+        else:
+            await query.message.edit_text(text, reply_markup=_trial_buttons())
+    except Exception:
+        await query.message.reply_text(text, reply_markup=_trial_buttons())
+    await query.answer()
+
+
+@Client.on_callback_query(filters.regex("^trial_use$"))
+@db_guard
+async def trial_use_cb(client: Client, query: CallbackQuery):
+    """Claim the 1-day free trial — once per account, enforced server-side."""
+    uid = query.from_user.id
+    try:
+        used = await db.has_trial(uid)
+    except Exception:
+        used = False
+    if used:
+        await query.answer("You already claimed your 1-day free trial — it can only be claimed once per account.", show_alert=True)
+        return
+    new_exp = await db.add_premium(uid, _TRIAL_SECONDS)
+    await db.mark_trial_used(uid)
+    exp_str = _fmt_exp(new_exp)
+    text = (
+        "<b>🎉 Free 1-Day VIP Trial — Activated!</b>\n\n"
+        f"You now have <b>1 day of VIP</b>, active until <b>{exp_str}</b>.\n\n"
+        "<i>Instant direct file access, no ads. Come back anytime — lower-quality buttons stay free for everyone.</i>"
+    )
+    try:
+        await client.send_message(
+            uid,
+            "<b>🎉 Welcome to VIP!</b>\n\n"
+            "Your free <b>1-day VIP trial</b> is active.\n"
+            f"<b>Expires On:</b> {exp_str}",
+        )
+    except Exception:
+        pass
+    try:
+        if query.message.photo:
+            await query.message.edit_caption(text, reply_markup=_trial_buttons(used=True))
+        else:
+            await query.message.edit_text(text, reply_markup=_trial_buttons(used=True))
+    except Exception:
+        pass
+    await query.answer("Free 1-Day Trial activated!")
 
 
 @Client.on_callback_query(filters.regex(r"^sel_plan:(\d+):(.+)$"))

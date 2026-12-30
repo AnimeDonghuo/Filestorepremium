@@ -38,6 +38,7 @@ class Database:
         self.mini_app_views = self.db["mini_app_views"]
         self.strikes = self.db["strikes"]
         self.verified = self.db["verified_posts"]
+        self.free_trials = self.db["free_trials"]
         # Lightweight in-memory TTL cache (reduces MongoDB round-trips on free tier)
         self._settings_cache: Optional[dict[str, Any]] = None
         self._settings_cache_at: float = 0.0
@@ -82,6 +83,7 @@ class Database:
         await self.pics.create_index("aliases")
         await self.pics.create_index("anilist_id")
         await self.premium.create_index("user_id", unique=True)
+        await self.free_trials.create_index("user_id", unique=True)
         await self.redeem_codes.create_index("code", unique=True)
         await self.verify.create_index("token", unique=True)
         await self.verify.create_index("expires_at", expireAfterSeconds=0)
@@ -459,6 +461,18 @@ class Database:
     async def delete_all_pics(self) -> int:
         res = await self.pics.delete_many({})
         return res.deleted_count
+
+    # ---------- FREE TRIAL (1-day, once per account) ----------
+    async def has_trial(self, user_id: int) -> bool:
+        doc = await self.free_trials.find_one({"user_id": user_id})
+        return bool(doc)
+
+    async def mark_trial_used(self, user_id: int):
+        await self.free_trials.update_one(
+            {"user_id": user_id},
+            {"$set": {"user_id": user_id, "claimed_at": int(time.time())}},
+            upsert=True,
+        )
 
     # ---------- PREMIUM / VIP ----------
     async def add_premium(self, user_id: int, duration_seconds: int) -> int:
