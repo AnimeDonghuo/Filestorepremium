@@ -5,7 +5,7 @@ from pyrogram import Client, filters
 from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, LabeledPrice, PreCheckoutQuery
 from database import db
 from utils.filters import owner_filter
-from utils.helpers import parse_duration, format_duration
+from utils.helpers import parse_duration, format_duration, notify_log_channel
 import config
 from utils.guard import db_guard
 from utils.helpers import parse_plan_details
@@ -270,11 +270,29 @@ async def trial_use_cb(client: Client, query: CallbackQuery):
     new_exp = await db.add_premium(uid, _TRIAL_SECONDS)
     await db.mark_trial_used(uid)
     exp_str = _fmt_exp(new_exp)
+    claimed_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     text = (
         "<b>🎉 Free 1-Day VIP Trial — Activated!</b>\n\n"
         f"You now have <b>1 day of VIP</b>, active until <b>{exp_str}</b>.\n\n"
         "<i>Instant direct file access, no ads. Come back anytime — lower-quality buttons stay free for everyone.</i>"
     )
+    try:
+        user = query.from_user
+        mention = getattr(user, "mention", None) or f"<code>{uid}</code>"
+        username = getattr(user, "username", None)
+        await notify_log_channel(
+            client,
+            f"🎁 <b>Free 1-Day Trial Claimed</b>\n\n"
+            f"<b>User:</b> {mention}\n"
+            f"<b>ID:</b> <code>{uid}</code>\n"
+            f"<b>Username:</b> {'@' + username if username else '—'}\n"
+            f"<b>Plan:</b> 1 day free trial (no payment)\n"
+            f"<b>Claimed At:</b> {claimed_at}\n"
+            f"<b>Expires On:</b> {exp_str}\n"
+            f"<b>Limit:</b> once per account",
+        )
+    except Exception:
+        pass
     try:
         await client.send_message(
             uid,
